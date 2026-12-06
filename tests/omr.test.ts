@@ -584,4 +584,111 @@ describe('Mesin Pembaca OpenCV.js (Alur Penuh)', () => {
     assert.equal(hasilOtomatis.ringkasanNilai?.benar, 40);
     assert.equal(hasilOtomatis.ringkasanNilai?.nilai, 100);
   });
+
+  it('membaca jawaban yang dilingkari, disilang (X), dan formulir cetak biru/cyan (seperti LJK Karawang)', () => {
+    const templateCyan: TemplateLJK = {
+      id: 'uji-cyan-lingkar',
+      nama: 'Uji LJK Cetak Biru 20 Soal',
+      jumlahSoal: 20,
+      jumlahPilihan: 4,
+      ukuranStandar: { lebar: 1414, tinggi: 982 },
+      jenisPenanda: 'tepi-kertas',
+      blokJawaban: [
+        {
+          nomorAwal: 1,
+          jumlahNomor: 10,
+          titikBulatanPertama: { x: 80, y: 740 },
+          titikBulatanTerakhir: { x: 176, y: 947 },
+          jumlahPilihan: 4,
+          radiusBulatan: 4,
+        },
+        {
+          nomorAwal: 11,
+          jumlahNomor: 10,
+          titikBulatanPertama: { x: 260, y: 740 },
+          titikBulatanTerakhir: { x: 356, y: 947 },
+          jumlahPilihan: 4,
+          radiusBulatan: 4,
+        },
+      ],
+      tanggalDibuat: '2026-12-06T00:00:00.000Z',
+      tanggalDiubah: '2026-12-06T00:00:00.000Z',
+    };
+
+    const posisi = hitungPosisiSemuaSoal(templateCyan);
+    const kunci = Array.from({ length: 20 }, (_, i) => ['A', 'B', 'C', 'D'][i % 4]);
+
+    // Bangun lembar LJK cetak biru/cyan realistis (R=120, G=170, B=190)
+    const lembar = new cv.Mat(982, 1414, cv.CV_8UC4, new cv.Scalar(246, 248, 250, 255));
+    try {
+      for (const soal of posisi) {
+        for (const pil of soal.pilihan) {
+          const pt = new cv.Point(Math.round(pil.pusat.x), Math.round(pil.pusat.y));
+          cv.circle(lembar, pt, 8, new cv.Scalar(115, 170, 195, 255), 2, cv.LINE_AA);
+          cv.putText(
+            lembar,
+            pil.label,
+            new cv.Point(pt.x - 4, pt.y + 4),
+            cv.FONT_HERSHEY_SIMPLEX,
+            0.38,
+            new cv.Scalar(115, 170, 195, 255),
+            1,
+            cv.LINE_AA,
+          );
+        }
+      }
+
+      // 1. Lembar kosong cetak biru -> seluruh 20 nomor harus 'kosong' (bukan 'ragu')
+      const hasilKosong = bacaLjkDenganOpenCv(
+        cv,
+        { lebar: 1414, tinggi: 982, data: new Uint8ClampedArray(lembar.data) },
+        {
+          template: templateCyan,
+          pengaturan: PENGATURAN_AWAL,
+          tanpaKoreksiSudut: true,
+          sertakanGambarLurus: false,
+        },
+      );
+      assert.equal(hasilKosong.berhasil, true);
+      assert.equal(
+        hasilKosong.hasilPerNomor.filter((h) => h.statusMentah === 'kosong').length,
+        20,
+      );
+
+      // 2. Tandai campuran: no 1-8 dilingkari pulpen hitam, no 9-14 dilingkari pulpen biru tua,
+      //    no 15-18 disilang (X), no 19-20 dihitamkan pensil 2B
+      for (let i = 0; i < 20; i++) {
+        const p = posisi[i].pilihan[i % 4].pusat;
+        const cx = Math.round(p.x);
+        const cy = Math.round(p.y);
+        if (i < 8) {
+          cv.circle(lembar, new cv.Point(cx, cy), 10, new cv.Scalar(35, 35, 42, 255), 2, cv.LINE_AA);
+        } else if (i < 14) {
+          cv.circle(lembar, new cv.Point(cx, cy), 10, new cv.Scalar(25, 45, 130, 255), 2, cv.LINE_AA);
+        } else if (i < 18) {
+          cv.line(lembar, new cv.Point(cx - 8, cy - 8), new cv.Point(cx + 8, cy + 8), new cv.Scalar(40, 40, 45, 255), 2, cv.LINE_AA);
+          cv.line(lembar, new cv.Point(cx + 8, cy - 8), new cv.Point(cx - 8, cy + 8), new cv.Scalar(40, 40, 45, 255), 2, cv.LINE_AA);
+        } else {
+          cv.circle(lembar, new cv.Point(cx, cy), 8, new cv.Scalar(75, 75, 80, 255), -1, cv.LINE_AA);
+        }
+      }
+
+      const hasilCampuran = bacaLjkDenganOpenCv(
+        cv,
+        { lebar: 1414, tinggi: 982, data: new Uint8ClampedArray(lembar.data) },
+        {
+          template: templateCyan,
+          pengaturan: PENGATURAN_AWAL,
+          kunciJawaban: kunci,
+          tanpaKoreksiSudut: true,
+          sertakanGambarLurus: false,
+        },
+      );
+      assert.equal(hasilCampuran.berhasil, true);
+      assert.equal(hasilCampuran.ringkasanNilai?.benar, 20);
+      assert.equal(hasilCampuran.ringkasanNilai?.nilai, 100);
+    } finally {
+      lembar.delete();
+    }
+  });
 });

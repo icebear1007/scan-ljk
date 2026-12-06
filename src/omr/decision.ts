@@ -28,9 +28,31 @@ export function putuskanJawabanSatuNomor(
   pengukuranMentah: Array<Omit<PengukuranBulatan, 'status'>>,
   pengaturan: Pick<PengaturanAplikasi, 'ambangTerisi' | 'ambangKosong'>,
 ): HasilBacaNomor {
+  // Hitung warna dasar bulatan kosong di baris ini (nilai terendah ke-2, aman walau ada 2 jawaban ganda)
+  // Jika huruf cetakan kosong agak gelap (mis. hasil fotokopi gelap > 0.14), sesuaikan ambang baris
+  // agar bulatan kosong tidak salah dikira ragu, sementara bulatan bersih (<= 0.14) memakai ambang persis PRD.
+  const nilaiUrut = pengukuranMentah
+    .map((m) => m.rasioGelap)
+    .sort((a, b) => a - b);
+  const dasarBaris = nilaiUrut.length >= 2 ? nilaiUrut[1] : 0;
+  const offsetDasar = Math.max(0, dasarBaris - 0.14);
+  const ambangKosongEfektif = Math.min(
+    0.55,
+    pengaturan.ambangKosong + offsetDasar,
+  );
+  const ambangTerisiEfektif = Math.min(
+    0.85,
+    Math.max(ambangKosongEfektif + 0.12, pengaturan.ambangTerisi + offsetDasar * 0.8),
+  );
+
+  const ambangBaris = {
+    ambangTerisi: ambangTerisiEfektif,
+    ambangKosong: ambangKosongEfektif,
+  };
+
   const bulatan: PengukuranBulatan[] = pengukuranMentah.map((item) => ({
     ...item,
-    status: klasifikasiStatusBulatan(item.rasioGelap, pengaturan),
+    status: klasifikasiStatusBulatan(item.rasioGelap, ambangBaris),
   }));
 
   const terisi = bulatan.filter((b) => b.status === 'terisi');

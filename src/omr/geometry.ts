@@ -17,6 +17,10 @@ export const HURUF_NAMA = [
 
 export interface PosisiBulatanSoal {
   nomor: number;
+  /** Jarak horizontal antar-pilihan (px) di blok ini untuk batas aman area lingkar. */
+  jarakX?: number;
+  /** Jarak vertikal antar-baris soal (px) di blok ini untuk batas aman area lingkar. */
+  jarakY?: number;
   pilihan: Array<{
     label: string;
     pusat: Titik;
@@ -45,6 +49,10 @@ export function hitungPosisiBulatanBlok(
 
   const dx = blok.titikBulatanTerakhir.x - blok.titikBulatanPertama.x;
   const dy = blok.titikBulatanTerakhir.y - blok.titikBulatanPertama.y;
+  const jarakX =
+    jumlahPilihan > 1 ? Math.abs(dx) / (jumlahPilihan - 1) : blok.radiusBulatan * 2.5;
+  const jarakY =
+    jumlahNomor > 1 ? Math.abs(dy) / (jumlahNomor - 1) : blok.radiusBulatan * 2.5;
 
   for (let baris = 0; baris < jumlahNomor; baris++) {
     const fraksiBaris = jumlahNomor > 1 ? baris / (jumlahNomor - 1) : 0;
@@ -64,6 +72,8 @@ export function hitungPosisiBulatanBlok(
 
     hasil.push({
       nomor: blok.nomorAwal + baris,
+      jarakX,
+      jarakY,
       pilihan,
     });
   }

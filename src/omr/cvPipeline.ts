@@ -552,31 +552,125 @@ function deteksiTepiKertas(
   return cariSegiEmpatTerbesarDariBiner(cv, otsu, lebar, tinggi, pool);
 }
 
-function ukurKegelapanSatuBulatan(
-  grayData: Uint8Array,
+type WarnaTintaFormulir = 'hitam' | 'biru-cyan' | 'merah-oranye' | 'hijau';
+
+/**
+ * Mendeteksi warna tinta cetak formulir LJK (biru/cyan seperti LJK Karawang,
+ * merah/oranye seperti LJK UN, hijau, atau hitam putih) dari piksel di sekitar
+ * area bulatan jawaban, lalu menghasilkan kanal pengukuran yang menghilangkan
+ * tinta cetak berwarna terang sambil mempertahankan pensil 2B, pulpen hitam,
+ * dan pulpen biru tua tetap gelap tajam.
+ */
+function buatChannelTintaAdaptif(
+  rgbaData: Uint8Array,
+  grayHalusData: Uint8Array,
   lebar: number,
   tinggi: number,
-  pusat: Titik,
-  radius: number,
-): number {
-  const cx = Math.round(pusat.x);
-  const cy = Math.round(pusat.y);
-  const rDalam = Math.max(1.5, radius * 0.7);
-  const rDalamKuadrat = rDalam * rDalam;
+  sampelBulatan: Array<{ pusat: Titik; radius: number }>,
+): { data: Uint8Array; warnaFormulir: WarnaTintaFormulir } {
+  let sumBR = 0;
+  let sumGR = 0;
+  let sumGB = 0;
+  let jumlahPikselTinta = 0;
 
-  // Hitung kecerahan latar kertas lokal (persentil ke-85 di kotak sekitar 3x radius)
-  const jangkauanLatar = Math.max(12, Math.round(radius * 2.8));
-  const lx0 = Math.max(0, cx - jangkauanLatar);
-  const lx1 = Math.min(lebar - 1, cx + jangkauanLatar);
-  const ly0 = Math.max(0, cy - jangkauanLatar);
-  const ly1 = Math.min(tinggi - 1, cy + jangkauanLatar);
+  // Ambil sampel warna tinta cetak dari maksimal 40 bulatan (mayoritas bulatan kosong)
+  const langkah = Math.max(1, Math.floor(sampelBulatan.length / 40));
+  for (let i = 0; i < sampelBulatan.length; i += langkah) {
+    const { pusat, radius } = sampelBulatan[i];
+    const jangkauan = Math.max(8, Math.round(radius * 1.6));
+    const x0 = Math.max(0, Math.round(pusat.x) - jangkauan);
+    const x1 = Math.min(lebar - 1, Math.round(pusat.x) + jangkauan);
+    const y0 = Math.max(0, Math.round(pusat.y) - jangkauan);
+    const y1 = Math.min(tinggi - 1, Math.round(pusat.y) + jangkauan);
+
+    for (let y = y0; y <= y1; y += 2) {
+      const baris = y * lebar;
+      for (let x = x0; x <= x1; x += 2) {
+        const idx = (baris + x) * 4;
+        const r = rgbaData[idx];
+        const g = rgbaData[idx + 1];
+        const b = rgbaData[idx + 2];
+        const maks = r > g ? (r > b ? r : b) : g > b ? g : b;
+        const min = r < g ? (r < b ? r : b) : g < b ? g : b;
+        // Ambil hanya piksel tinta cetak berwarna (bukan kertas putih & bukan hitam pekat)
+        if (maks - min >= 20 && min >= 55 && maks <= 245) {
+          sumBR += b - r;
+          sumGR += g - r;
+          sumGB += g - b;
+          jumlahPikselTinta++;
+        }
+      }
+    }
+  }
+
+  let warnaFormulir: WarnaTintaFormulir = 'hitam';
+  if (jumlahPikselTinta >= 40) {
+    const rataBR = sumBR / jumlahPikselTinta;
+    const rataGR = sumGR / jumlahPikselTinta;
+    const rataGB = sumGB / jumlahPikselTinta;
+
+    if (rataBR >= 18) {
+      warnaFormulir = 'biru-cyan';
+    } else if (rataBR <= -18) {
+      warnaFormulir = 'merah-oranye';
+    } else if (rataGR >= 14 && rataGB >= 14) {
+      warnaFormulir = 'hijau';
+    }
+  }
+
+  if (warnaFormulir === 'hitam') {
+    return { data: grayHalusData, warnaFormulir };
+  }
+
+  const out = new Uint8Array(lebar * tinggi);
+  for (let i = 0, p = 0; i < out.length; i++, p += 4) {
+    const r = rgbaData[p];
+    const g = rgbaData[p + 1];
+    const b = rgbaData[p + 2];
+    const gray = grayHalusData[i];
+    const min = r < g ? (r < b ? r : b) : g < b ? g : b;
+
+    let kanalDrop: number;
+    if (warnaFormulir === 'biru-cyan') {
+      // Pada LJK biru/cyan, kanal Biru & Hijau paling terang di tinta cetak
+      kanalDrop = b > g ? b : g;
+    } else if (warnaFormulir === 'merah-oranye') {
+      kanalDrop = r;
+    } else {
+      kanalDrop = g;
+    }
+
+    // Proteksi pulpen gelap (mis. pulpen biru tua di atas LJK biru muda):
+    // jika piksel benar-benar gelap (min < 65 & gray < 115), pertahankan gelapnya.
+    if (min < 65 && gray < 115) {
+      out[i] = Math.min(kanalDrop, gray + 25);
+    } else {
+      out[i] = kanalDrop;
+    }
+  }
+
+  return { data: out, warnaFormulir };
+}
+
+function hitungLatarLokal(
+  chData: Uint8Array,
+  lebar: number,
+  tinggi: number,
+  cx: number,
+  cy: number,
+  jangkauan: number,
+): number {
+  const lx0 = Math.max(0, cx - jangkauan);
+  const lx1 = Math.min(lebar - 1, cx + jangkauan);
+  const ly0 = Math.max(0, cy - jangkauan);
+  const ly1 = Math.min(tinggi - 1, cy + jangkauan);
 
   const hist = new Uint32Array(256);
   let totalLatar = 0;
   for (let y = ly0; y <= ly1; y += 2) {
     const baris = y * lebar;
     for (let x = lx0; x <= lx1; x += 2) {
-      hist[grayData[baris + x]]++;
+      hist[chData[baris + x]]++;
       totalLatar++;
     }
   }
@@ -593,7 +687,30 @@ function ukurKegelapanSatuBulatan(
       }
     }
   }
+  return latarLokal;
+}
 
+function ukurKegelapanSatuBulatan(
+  grayData: Uint8Array,
+  lebar: number,
+  tinggi: number,
+  pusat: Titik,
+  radius: number,
+): number {
+  const cx = Math.round(pusat.x);
+  const cy = Math.round(pusat.y);
+  const rDalam = Math.max(1.5, radius * 0.7);
+  const rDalamKuadrat = rDalam * rDalam;
+
+  const jangkauanLatar = Math.max(12, Math.round(radius * 2.8));
+  const latarLokal = hitungLatarLokal(
+    grayData,
+    lebar,
+    tinggi,
+    cx,
+    cy,
+    jangkauanLatar,
+  );
   const rentangSkala = Math.max(48, latarLokal * 0.65);
 
   const x0 = Math.max(0, Math.floor(cx - rDalam));
@@ -624,6 +741,93 @@ function ukurKegelapanSatuBulatan(
 
   if (jumlahPiksel === 0) return 0;
   return Number((jumlahKegelapan / jumlahPiksel).toFixed(3));
+}
+
+/**
+ * Mengukur kegelapan 2 zona untuk setiap pilihan jawaban:
+ * - `isi` (zona inti 0..rInti): menangkap bulatan yang dihitamkan, disilang (X), atau dicentang.
+ * - `cincin` (zona lingkar rInti..rLingkar): menangkap jawaban yang dilingkari (hollow circle)
+ *   maupun bulatan yang sedikit bergeser beberapa piksel dari pusat template.
+ */
+function ukurIsiDanCincinPilihan(
+  chData: Uint8Array,
+  lebar: number,
+  tinggi: number,
+  pusat: Titik,
+  radius: number,
+  jarakX?: number,
+  jarakY?: number,
+): { isi: number; cincin: number } {
+  const cx = Math.round(pusat.x);
+  const cy = Math.round(pusat.y);
+
+  const spasiMin = Math.min(
+    jarakX ?? radius * 2.5,
+    jarakY ?? radius * 2.5,
+  );
+  const batasSel = Math.max(radius * 1.15, spasiMin * 0.44);
+
+  const rInti = Math.max(
+    2.2,
+    Math.min(
+      batasSel * 0.62,
+      Math.max(radius * 0.7, Math.min(batasSel * 0.58, radius * 1.4)),
+    ),
+  );
+  const rLingkar = Math.max(
+    rInti + 2.5,
+    Math.min(batasSel * 1.05, Math.max(radius * 1.25, batasSel * 0.96)),
+  );
+
+  const jangkauanLatar = Math.max(14, Math.round(rLingkar * 2.4));
+  const latarLokal = hitungLatarLokal(
+    chData,
+    lebar,
+    tinggi,
+    cx,
+    cy,
+    jangkauanLatar,
+  );
+  const rentangSkala = Math.max(48, latarLokal * 0.65);
+
+  const x0 = Math.max(0, Math.floor(cx - rLingkar));
+  const x1 = Math.min(lebar - 1, Math.ceil(cx + rLingkar));
+  const y0 = Math.max(0, Math.floor(cy - rLingkar));
+  const y1 = Math.min(tinggi - 1, Math.ceil(cy + rLingkar));
+
+  const rInti2 = rInti * rInti;
+  const rLingkar2 = rLingkar * rLingkar;
+
+  let sumInti = 0;
+  let cntInti = 0;
+  let sumCincin = 0;
+  let cntCincin = 0;
+
+  for (let y = y0; y <= y1; y++) {
+    const dy = y - pusat.y;
+    const dy2 = dy * dy;
+    const baris = y * lebar;
+    for (let x = x0; x <= x1; x++) {
+      const dx = x - pusat.x;
+      const d2 = dx * dx + dy2;
+      if (d2 > rLingkar2) continue;
+
+      const selisih = latarLokal - chData[baris + x];
+      const d = selisih > 12 ? Math.min(1, selisih / rentangSkala) : 0;
+      if (d2 <= rInti2) {
+        sumInti += d;
+        cntInti++;
+      } else {
+        sumCincin += d;
+        cntCincin++;
+      }
+    }
+  }
+
+  return {
+    isi: cntInti > 0 ? Number((sumInti / cntInti).toFixed(3)) : 0,
+    cincin: cntCincin > 0 ? Number((sumCincin / cntCincin).toFixed(3)) : 0,
+  };
 }
 
 /**
@@ -1170,29 +1374,63 @@ export function bacaLjkDenganOpenCv(
       });
     }
 
-    // 5. Hitung posisi dan ukur kegelapan tiap bulatan jawaban (70% radius)
+    // 5. Hitung posisi, siapkan kanal tinta adaptif (hilangkan warna cetakan biru/merah/hijau),
+    //    lalu ukur kegelapan tiap bulatan jawaban (zona isi + zona lingkar untuk jawaban dilingkari)
     const posisiSoal = hitungPosisiSemuaSoal(template);
     const semuaTitikBulatan: Array<{ pusat: Titik; radius: number }> = [];
+    for (const soal of posisiSoal) {
+      for (const pil of soal.pilihan) {
+        semuaTitikBulatan.push({ pusat: pil.pusat, radius: pil.radius });
+      }
+    }
+
+    const { data: channelTinta } = buatChannelTintaAdaptif(
+      lurusRgba.data as Uint8Array,
+      grayDataUkur,
+      lebarStd,
+      tinggiStd,
+      semuaTitikBulatan,
+    );
+
     const hasilPerNomor: HasilBacaNomor[] = [];
 
     for (const soal of posisiSoal) {
-      const pengukuranMentah: Array<Omit<PengukuranBulatan, 'status'>> = [];
-      for (const pil of soal.pilihan) {
-        semuaTitikBulatan.push({ pusat: pil.pusat, radius: pil.radius });
-        const rasioGelap = ukurKegelapanSatuBulatan(
-          grayDataUkur,
+      const ukurBaris = soal.pilihan.map((pil) => ({
+        pil,
+        ...ukurIsiDanCincinPilihan(
+          channelTinta,
           lebarStd,
           tinggiStd,
           pil.pusat,
           pil.radius,
-        );
-        pengukuranMentah.push({
-          label: pil.label,
-          pusat: pil.pusat,
-          radius: pil.radius,
-          rasioGelap,
+          soal.jarakX,
+          soal.jarakY,
+        ),
+      }));
+
+      // Hitung nilai dasar cincin (terendah ke-2) di baris ini untuk mendeteksi
+      // jawaban yang dilingkari (hollow circle) tanpa terganggu garis lingkaran cetakan.
+      const cincinUrut = ukurBaris
+        .map((u) => u.cincin)
+        .sort((a, b) => a - b);
+      const dasarCincin = cincinUrut.length >= 2 ? cincinUrut[1] : 0;
+
+      const pengukuranMentah: Array<Omit<PengukuranBulatan, 'status'>> =
+        ukurBaris.map(({ pil, isi, cincin }) => {
+          const lonjakanCincin = Math.max(0, cincin - dasarCincin);
+          const rasioCincinEfektif =
+            lonjakanCincin >= 0.14
+              ? Number(Math.min(1, lonjakanCincin * 1.35 + 0.14).toFixed(3))
+              : 0;
+          const rasioGelap = Math.max(isi, rasioCincinEfektif);
+          return {
+            label: pil.label,
+            pusat: pil.pusat,
+            radius: pil.radius,
+            rasioGelap,
+          };
         });
-      }
+
       // 6. Putuskan jawaban per nomor relatif terhadap baris yang sama
       hasilPerNomor.push(
         putuskanJawabanSatuNomor(soal.nomor, pengukuranMentah, pengaturan),
@@ -1208,7 +1446,7 @@ export function bacaLjkDenganOpenCv(
         pusat: d.pusat,
         radius: d.radius,
         rasioGelap: ukurKegelapanSatuBulatan(
-          grayDataUkur,
+          channelTinta,
           lebarStd,
           tinggiStd,
           d.pusat,
