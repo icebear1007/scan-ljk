@@ -95,14 +95,30 @@ export async function bacaLjkDiWorker(
 ): Promise<HasilBacaLJK> {
   const id = penghitungId++;
   const salinan = new Uint8ClampedArray(gambar.data);
+  const transfer: Transferable[] = [salinan.buffer];
+
+  let opsiKirim = opsi;
+  if (opsi.gambarAcuan) {
+    const salinanAcuan = new Uint8ClampedArray(opsi.gambarAcuan.data);
+    transfer.push(salinanAcuan.buffer);
+    opsiKirim = {
+      ...opsi,
+      gambarAcuan: {
+        lebar: opsi.gambarAcuan.lebar,
+        tinggi: opsi.gambarAcuan.tinggi,
+        data: salinanAcuan,
+      },
+    };
+  }
+
   const balasan = await kirimKeWorker(
     {
       id,
       jenis: 'baca-ljk',
       gambar: { lebar: gambar.lebar, tinggi: gambar.tinggi, data: salinan },
-      opsi,
+      opsi: opsiKirim,
     },
-    [salinan.buffer],
+    transfer,
   );
   if (!balasan.ok || balasan.jenis !== 'baca-ljk') {
     throw new Error('Gagal menerima hasil pembacaan LJK.');

@@ -10,6 +10,10 @@ import {
   Upload,
 } from 'lucide-react';
 import { useRef, useState, type ChangeEvent } from 'react';
+import {
+  KameraLjkModal,
+  type HasilJepretKamera,
+} from '../scan/KameraLjkModal.tsx';
 import { ambilPengaturan } from '../../db/database.ts';
 import {
   aturSatuKunciGrid,
@@ -57,6 +61,7 @@ export function KunciJawabanEditor({
   }>({ karakterTidakSah: [], kelebihanHuruf: 0 });
 
   // State Scan LJK Kunci
+  const [kameraTerbuka, setKameraTerbuka] = useState(false);
   const [fotoKunciSudahLurus, setFotoKunciSudahLurus] = useState(true);
   const [sedangScan, setSedangScan] = useState(false);
   const [galatScan, setGalatScan] = useState<string | null>(null);
@@ -67,7 +72,6 @@ export function KunciJawabanEditor({
     nomorPerluDilengkapi: number[];
   } | null>(null);
 
-  const inputKameraRef = useRef<HTMLInputElement>(null);
   const inputGaleriRef = useRef<HTMLInputElement>(null);
   const barisGridRefs = useRef<Record<number, HTMLDivElement | null>>({});
 
@@ -136,15 +140,26 @@ export function KunciJawabanEditor({
   const prosesFotoKunci = async (
     gambarRgba: GambarMentahRgba,
     tanpaKoreksiSudut = fotoKunciSudahLurus,
+    pakaiAcuan = true,
   ) => {
     setSedangScan(true);
     setGalatScan(null);
 
     try {
+      let gambarAcuan: GambarMentahRgba | undefined;
+      if (pakaiAcuan && template.gambarContoh) {
+        try {
+          gambarAcuan = await ubahFileGambarKeRgba(template.gambarContoh, 1600);
+        } catch {
+          // Abaikan jika decode gagal
+        }
+      }
+
       const hasil = await bacaLjkDiWorker(gambarRgba, {
         template,
         pengaturan,
         ...(tanpaKoreksiSudut ? { tanpaKoreksiSudut: true } : {}),
+        ...(gambarAcuan ? { gambarAcuan } : {}),
         sertakanGambarLurus: true,
       });
 
@@ -184,6 +199,14 @@ export function KunciJawabanEditor({
     }
   };
 
+  const handleTangkapKameraKunci = async (hasil: HasilJepretKamera) => {
+    setKameraTerbuka(false);
+    const rgbaDipakai = hasil.pakaiAutoKontras
+      ? hasil.rgbaKontras
+      : hasil.rgbaAsli;
+    await prosesFotoKunci(rgbaDipakai, true, true);
+  };
+
   const handlePilihFileScanKunci = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -217,7 +240,7 @@ export function KunciJawabanEditor({
         bayangan: 30,
         tanpaPenandaSudut: template.jenisPenanda === 'tepi-kertas',
       });
-      await prosesFotoKunci(rgba, false);
+      await prosesFotoKunci(rgba, false, false);
     } catch (err) {
       setSedangScan(false);
       setGalatScan(
@@ -479,11 +502,11 @@ export function KunciJawabanEditor({
               <button
                 type="button"
                 disabled={sedangScan}
-                onClick={() => inputKameraRef.current?.click()}
+                onClick={() => setKameraTerbuka(true)}
                 className="inline-flex min-h-14 w-full items-center justify-center gap-2 rounded-xl bg-blue-900 px-4 py-3 text-base font-bold text-white hover:bg-blue-800 active:bg-blue-950 disabled:opacity-50"
               >
                 <Camera className="h-5 w-5 shrink-0" aria-hidden="true" />
-                <span>Potret LJK Kunci</span>
+                <span>Kamera LJK Kunci (Senter)</span>
               </button>
 
               <button
@@ -508,17 +531,6 @@ export function KunciJawabanEditor({
               Uji Cepat dengan Simulasi LJK Kunci
             </button>
 
-            <input
-              ref={inputKameraRef}
-              type="file"
-              accept="image/*"
-              capture="environment"
-              onChange={(e) => {
-                void handlePilihFileScanKunci(e);
-              }}
-              className="sr-only"
-              aria-label="Potret LJK kunci dengan kamera"
-            />
             <input
               ref={inputGaleriRef}
               type="file"
@@ -700,6 +712,17 @@ export function KunciJawabanEditor({
           })}
         </div>
       </section>
+
+      <KameraLjkModal
+        open={kameraTerbuka}
+        template={template}
+        judul="Kamera Scan LJK Kunci"
+        onTangkap={(hasil) => {
+          void handleTangkapKameraKunci(hasil);
+        }}
+        onTutup={() => setKameraTerbuka(false)}
+        onFallbackGaleri={() => inputGaleriRef.current?.click()}
+      />
     </div>
   );
 }

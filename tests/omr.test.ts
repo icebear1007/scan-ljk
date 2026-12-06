@@ -5,6 +5,7 @@ import { muatOpenCv } from '../src/omr/cvLoader.ts';
 import {
   bacaLjkDenganOpenCv,
   deteksiDanLuruskanKertas,
+  tingkatkanKontrasDokumenRgba,
 } from '../src/omr/cvPipeline.ts';
 import {
   hitungNilaiAkhir,
@@ -687,6 +688,93 @@ describe('Mesin Pembaca OpenCV.js (Alur Penuh)', () => {
       assert.equal(hasilCampuran.berhasil, true);
       assert.equal(hasilCampuran.ringkasanNilai?.benar, 20);
       assert.equal(hasilCampuran.ringkasanNilai?.nilai, 100);
+
+      // 3. Uji auto-kontras + penyelarasan jangkar ORB/RANSAC terhadap gambar contoh kosong
+      //    pada foto tanpa kotak hitam yang miring (4 deg), zoom (0.92x), geser (+42,-28 px), & redup berbayang
+      const acuanKosong = new cv.Mat(982, 1414, cv.CV_8UC4, new cv.Scalar(246, 248, 250, 255));
+      const fotoIsi = new cv.Mat(982, 1414, cv.CV_8UC4, new cv.Scalar(246, 248, 250, 255));
+      const fotoMiring = new cv.Mat();
+      try {
+        // Tambah kop, bingkai tabel, dan nomor agar menyerupai LJK nyata tanpa 4 kotak hitam
+        const gambarKerangka = (target: typeof acuanKosong) => {
+          cv.rectangle(target, new cv.Point(24, 24), new cv.Point(1390, 960), new cv.Scalar(115, 170, 195, 255), 3);
+          cv.rectangle(target, new cv.Point(40, 40), new cv.Point(650, 150), new cv.Scalar(115, 170, 195, 255), 2);
+          cv.putText(target, 'LEMBAR JAWABAN KOMPUTER', new cv.Point(60, 95), cv.FONT_HERSHEY_SIMPLEX, 1.1, new cv.Scalar(115, 170, 195, 255), 2, cv.LINE_AA);
+          cv.putText(target, 'PETUNJUK PENGISIAN LJK', new cv.Point(700, 95), cv.FONT_HERSHEY_SIMPLEX, 1.0, new cv.Scalar(115, 170, 195, 255), 2, cv.LINE_AA);
+          cv.putText(target, 'NAMA PESERTA & KELAS', new cv.Point(60, 220), cv.FONT_HERSHEY_SIMPLEX, 0.9, new cv.Scalar(115, 170, 195, 255), 2, cv.LINE_AA);
+          cv.putText(target, 'JAWABAN PILIHAN GANDA', new cv.Point(60, 690), cv.FONT_HERSHEY_SIMPLEX, 0.9, new cv.Scalar(115, 170, 195, 255), 2, cv.LINE_AA);
+          cv.putText(target, 'LEMBAR ESSAI SEKOLAH', new cv.Point(820, 690), cv.FONT_HERSHEY_SIMPLEX, 0.9, new cv.Scalar(115, 170, 195, 255), 2, cv.LINE_AA);
+          for (const soal of posisi) {
+            for (const pil of soal.pilihan) {
+              const pt = new cv.Point(Math.round(pil.pusat.x), Math.round(pil.pusat.y));
+              cv.circle(target, pt, 8, new cv.Scalar(115, 170, 195, 255), 2, cv.LINE_AA);
+            }
+          }
+        };
+
+        gambarKerangka(acuanKosong);
+        gambarKerangka(fotoIsi);
+
+        for (let i = 0; i < 20; i++) {
+          const p = posisi[i].pilihan[i % 4].pusat;
+          cv.circle(fotoIsi, new cv.Point(Math.round(p.x), Math.round(p.y)), 10, new cv.Scalar(35, 35, 42, 255), 2, cv.LINE_AA);
+        }
+
+        const rotMat = cv.getRotationMatrix2D(new cv.Point(707, 491), 4.0, 0.92);
+        rotMat.doublePtr(0, 2)[0] += 42;
+        rotMat.doublePtr(1, 2)[0] -= 28;
+        cv.warpAffine(fotoIsi, fotoMiring, rotMat, new cv.Size(1414, 982), cv.INTER_LINEAR, cv.BORDER_CONSTANT, new cv.Scalar(50, 50, 50, 255));
+        rotMat.delete();
+
+        const dataRedup = new Uint8ClampedArray(fotoMiring.data);
+        for (let y = 0; y < 982; y++) {
+          for (let x = 0; x < 1414; x++) {
+            const faktor = 0.52 + 0.34 * (x / 1414);
+            const idx = (y * 1414 + x) * 4;
+            dataRedup[idx] = Math.round(dataRedup[idx] * faktor);
+            dataRedup[idx + 1] = Math.round(dataRedup[idx + 1] * faktor);
+            dataRedup[idx + 2] = Math.round(dataRedup[idx + 2] * faktor);
+          }
+        }
+
+        // Pastikan fungsi auto-kontras mengangkat kecerahan sisi redup secara signifikan
+        const hasilKontras = tingkatkanKontrasDokumenRgba({
+          lebar: 1414,
+          tinggi: 982,
+          data: dataRedup,
+        });
+        assert.ok(
+          hasilKontras.data[(500 * 1414 + 100) * 4] > dataRedup[(500 * 1414 + 100) * 4] + 50,
+          'Auto-kontras harus mencerahkan sisi kertas yang redup/berbayang',
+        );
+
+        const hasilSelaras = bacaLjkDenganOpenCv(
+          cv,
+          { lebar: 1414, tinggi: 982, data: dataRedup },
+          {
+            template: templateCyan,
+            pengaturan: PENGATURAN_AWAL,
+            kunciJawaban: kunci,
+            tanpaKoreksiSudut: true,
+            tingkatkanKontras: true,
+            gambarAcuan: {
+              lebar: 1414,
+              tinggi: 982,
+              data: new Uint8ClampedArray(acuanKosong.data),
+            },
+            sertakanGambarLurus: false,
+          },
+        );
+
+        assert.equal(hasilSelaras.berhasil, true);
+        assert.equal(hasilSelaras.metodeDeteksi, 'jangkar-template');
+        assert.equal(hasilSelaras.ringkasanNilai?.benar, 20);
+        assert.equal(hasilSelaras.ringkasanNilai?.nilai, 100);
+      } finally {
+        acuanKosong.delete();
+        fotoIsi.delete();
+        fotoMiring.delete();
+      }
     } finally {
       lembar.delete();
     }

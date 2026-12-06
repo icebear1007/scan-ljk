@@ -7,9 +7,14 @@ import {
   HardDrive,
   Plus,
   RotateCcw,
+  Sparkles,
   Upload,
 } from 'lucide-react';
-import { useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import {
+  KameraLjkModal,
+  type HasilJepretKamera,
+} from '../components/scan/KameraLjkModal.tsx';
 import { CornerAdjuster } from '../components/template/CornerAdjuster.tsx';
 import { ambilPengaturan, db } from '../db/database.ts';
 import {
@@ -17,6 +22,7 @@ import {
   buatAtauAmbilSesiKelas,
 } from '../db/sesiScans.ts';
 import { daftarHurufSah } from '../db/ujians.ts';
+import { tingkatkanKontrasDokumenRgba } from '../omr/cvPipeline.ts';
 import {
   bacaLjkDiWorker,
   buatContohLjkDiWorker,
@@ -30,7 +36,7 @@ import type {
   GambarMentahRgba,
   HasilBacaLJK,
 } from '../omr/types.ts';
-import { PENGATURAN_AWAL, type SesiScan, type Ujian } from '../types/ljk.ts';
+import { PENGATURAN_AWAL, type SesiScan, type TemplateLJK, type Ujian } from '../types/ljk.ts';
 
 type ModePosisiScan = 'langsung' | 'otomatis' | 'manual';
 
@@ -88,6 +94,24 @@ export function ScanPage({
   const pengaturan =
     useLiveQuery(() => ambilPengaturan(), []) ?? PENGATURAN_AWAL;
 
+  // Ambil master template agar gambarContoh tersedia untuk ghost layout & penyelarasan ORB
+  // (meski salinanTemplate pada ujian dari Supabase tidak membawa duplikat gambar)
+  const masterTemplate = useLiveQuery(
+    () => db.templates.get(ujian.idTemplate),
+    [ujian.idTemplate],
+  );
+
+  const templateUntukKamera: TemplateLJK = useMemo(() => {
+    if (ujian.salinanTemplate.gambarContoh) return ujian.salinanTemplate;
+    if (masterTemplate?.gambarContoh) {
+      return {
+        ...ujian.salinanTemplate,
+        gambarContoh: masterTemplate.gambarContoh,
+      };
+    }
+    return ujian.salinanTemplate;
+  }, [ujian.salinanTemplate, masterTemplate]);
+
   const daftarSesi =
     useLiveQuery(() => ambilSesiUjian(ujian.id), [ujian.id]) ?? [];
 
@@ -128,17 +152,20 @@ export function ScanPage({
     }
   };
 
+  const [kameraTerbuka, setKameraTerbuka] = useState(false);
   const [modePosisi, setModePosisi] = useState<ModePosisiScan>(muatModePosisiAwal);
   const [fotoDipilih, setFotoDipilih] = useState<{
-    rgba: GambarMentahRgba;
-    previewUrl: string;
+    rgbaAsli: GambarMentahRgba;
+    rgbaKontras: GambarMentahRgba;
+    previewAsliUrl: string;
+    previewKontrasUrl: string;
+    pakaiAutoKontras: boolean;
     sudut: EmpatSudut;
     dariSimulasi?: boolean;
   } | null>(null);
   const [sedangMembaca, setSedangMembaca] = useState(false);
   const [galatBaca, setGalatBaca] = useState<string | null>(null);
 
-  const inputKameraRef = useRef<HTMLInputElement>(null);
   const inputGaleriRef = useRef<HTMLInputElement>(null);
 
   const simpanModePosisi = (modeBaru: ModePosisiScan) => {
@@ -151,18 +178,35 @@ export function ScanPage({
   };
 
   const siapkanPratinjauFoto = async (
-    rgba: GambarMentahRgba,
-    dariSimulasi = false,
+    rgbaAsli: GambarMentahRgba,
+    opsi?: {
+      rgbaKontrasSudahAda?: GambarMentahRgba;
+      pakaiAutoKontras?: boolean;
+      dariSimulasi?: boolean;
+    },
   ) => {
-    const previewUrl = ubahRgbaKeDataUrl(rgba, 0.82);
-    let sudutAwal = buatSudutPenuhFoto(rgba.lebar, rgba.tinggi);
+    const dariSimulasi = Boolean(opsi?.dariSimulasi);
+    const pakaiAutoKontras = opsi?.pakaiAutoKontras ?? !dariSimulasi;
+    const rgbaKontras =
+      opsi?.rgbaKontrasSudahAda ??
+      (dariSimulasi ? rgbaAsli : tingkatkanKontrasDokumenRgba(rgbaAsli));
+
+    const previewAsliUrl = ubahRgbaKeDataUrl(rgbaAsli, 0.82);
+    const previewKontrasUrl =
+      rgbaKontras === rgbaAsli
+        ? previewAsliUrl
+        : ubahRgbaKeDataUrl(rgbaKontras, 0.84);
+    let sudutAwal = buatSudutPenuhFoto(rgbaAsli.lebar, rgbaAsli.tinggi);
 
     if (modePosisi === 'manual' || dariSimulasi) {
       try {
-        const det = await deteksiKertasDiWorker(rgba, {
-          jenisPenanda: ujian.salinanTemplate.jenisPenanda,
-          sertakanGambarLurus: false,
-        });
+        const det = await deteksiKertasDiWorker(
+          pakaiAutoKontras ? rgbaKontras : rgbaAsli,
+          {
+            jenisPenanda: ujian.salinanTemplate.jenisPenanda,
+            sertakanGambarLurus: false,
+          },
+        );
         if (det.berhasil && det.sudut) {
           sudutAwal = det.sudut;
         }
@@ -171,14 +215,35 @@ export function ScanPage({
       }
     }
 
-    setFotoDipilih({ rgba, previewUrl, sudut: sudutAwal, dariSimulasi });
+    setFotoDipilih({
+      rgbaAsli,
+      rgbaKontras,
+      previewAsliUrl,
+      previewKontrasUrl,
+      pakaiAutoKontras,
+      sudut: sudutAwal,
+      dariSimulasi,
+    });
+  };
+
+  const handleTangkapKamera = async (hasil: HasilJepretKamera) => {
+    setGalatBaca(null);
+    simpanModePosisi('langsung');
+    await siapkanPratinjauFoto(hasil.rgbaAsli, {
+      rgbaKontrasSudahAda: hasil.rgbaKontras,
+      pakaiAutoKontras: hasil.pakaiAutoKontras,
+      dariSimulasi: false,
+    });
   };
 
   const handleUbahModePosisi = async (modeBaru: ModePosisiScan) => {
     simpanModePosisi(modeBaru);
     if (modeBaru === 'manual' && fotoDipilih) {
+      const targetRgba = fotoDipilih.pakaiAutoKontras
+        ? fotoDipilih.rgbaKontras
+        : fotoDipilih.rgbaAsli;
       try {
-        const det = await deteksiKertasDiWorker(fotoDipilih.rgba, {
+        const det = await deteksiKertasDiWorker(targetRgba, {
           jenisPenanda: ujian.salinanTemplate.jenisPenanda,
           sertakanGambarLurus: false,
         });
@@ -206,7 +271,7 @@ export function ScanPage({
     setSedangMembaca(true);
     try {
       const rgba = await ubahFileGambarKeRgba(file, 1600);
-      await siapkanPratinjauFoto(rgba, false);
+      await siapkanPratinjauFoto(rgba, { pakaiAutoKontras: true });
     } catch (err) {
       setGalatBaca(
         err instanceof Error
@@ -275,7 +340,7 @@ export function ScanPage({
       });
 
       simpanModePosisi('otomatis');
-      await siapkanPratinjauFoto(rgba, true);
+      await siapkanPratinjauFoto(rgba, { dariSimulasi: true });
     } catch (err) {
       setGalatBaca(
         err instanceof Error
@@ -296,7 +361,28 @@ export function ScanPage({
       const modeEfektif: ModePosisiScan = fotoDipilih.dariSimulasi
         ? 'otomatis'
         : modePosisi;
-      const hasilBaca = await bacaLjkDiWorker(fotoDipilih.rgba, {
+      const gambarUntukBaca = fotoDipilih.pakaiAutoKontras
+        ? fotoDipilih.rgbaKontras
+        : fotoDipilih.rgbaAsli;
+
+      // Siapkan gambar acuan template (jika ada) untuk penyelarasan otomatis tanpa kotak hitam
+      let gambarAcuan: GambarMentahRgba | undefined;
+      if (
+        !fotoDipilih.dariSimulasi &&
+        modeEfektif !== 'manual' &&
+        templateUntukKamera.gambarContoh
+      ) {
+        try {
+          gambarAcuan = await ubahFileGambarKeRgba(
+            templateUntukKamera.gambarContoh,
+            1600,
+          );
+        } catch {
+          // Lanjut tanpa gambar acuan jika gagal decode
+        }
+      }
+
+      const hasilBaca = await bacaLjkDiWorker(gambarUntukBaca, {
         template: ujian.salinanTemplate,
         pengaturan,
         kunciJawaban: ujian.kunciJawaban,
@@ -304,6 +390,7 @@ export function ScanPage({
         ...(modeEfektif === 'manual'
           ? { sudutManual: fotoDipilih.sudut }
           : {}),
+        ...(gambarAcuan ? { gambarAcuan } : {}),
         sertakanGambarLurus: true,
       });
 
@@ -592,11 +679,46 @@ export function ScanPage({
             </p>
           </div>
 
+          {/* Toggle Auto-Kontras cepat */}
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Sparkles
+                className="h-4 w-4 shrink-0 text-emerald-700"
+                aria-hidden="true"
+              />
+              <span className="text-xs font-bold text-slate-900">
+                Auto-Kontras &amp; Perata Cahaya
+              </span>
+            </div>
+            <button
+              type="button"
+              aria-pressed={fotoDipilih.pakaiAutoKontras}
+              onClick={() =>
+                setFotoDipilih((prev) =>
+                  prev
+                    ? { ...prev, pakaiAutoKontras: !prev.pakaiAutoKontras }
+                    : null,
+                )
+              }
+              className={`min-h-12 shrink-0 rounded-xl px-3.5 py-2 text-xs font-bold transition-colors ${
+                fotoDipilih.pakaiAutoKontras
+                  ? 'bg-emerald-700 text-white'
+                  : 'border border-slate-300 bg-white text-slate-800'
+              }`}
+            >
+              {fotoDipilih.pakaiAutoKontras ? 'Aktif' : 'Foto Asli'}
+            </button>
+          </div>
+
           {modePosisi === 'manual' ? (
             <CornerAdjuster
-              fotoUrl={fotoDipilih.previewUrl}
-              lebarGambar={fotoDipilih.rgba.lebar}
-              tinggiGambar={fotoDipilih.rgba.tinggi}
+              fotoUrl={
+                fotoDipilih.pakaiAutoKontras
+                  ? fotoDipilih.previewKontrasUrl
+                  : fotoDipilih.previewAsliUrl
+              }
+              lebarGambar={fotoDipilih.rgbaAsli.lebar}
+              tinggiGambar={fotoDipilih.rgbaAsli.tinggi}
               sudut={fotoDipilih.sudut}
               onChange={(sudutBaru) =>
                 setFotoDipilih((prev) =>
@@ -606,7 +728,11 @@ export function ScanPage({
             />
           ) : (
             <img
-              src={fotoDipilih.previewUrl}
+              src={
+                fotoDipilih.pakaiAutoKontras
+                  ? fotoDipilih.previewKontrasUrl
+                  : fotoDipilih.previewAsliUrl
+              }
               alt="Pratinjau foto LJK siswa untuk dikonfirmasi"
               className="block max-h-[55dvh] w-full rounded-xl border border-slate-300 bg-slate-900 object-contain"
             />
@@ -654,11 +780,11 @@ export function ScanPage({
           <div className="space-y-2.5">
             <button
               type="button"
-              onClick={() => inputKameraRef.current?.click()}
+              onClick={() => setKameraTerbuka(true)}
               className="flex min-h-16 w-full items-center justify-center gap-3 rounded-2xl bg-blue-900 px-5 py-4 text-lg font-bold text-white shadow-sm transition-colors hover:bg-blue-800 active:bg-blue-950"
             >
               <Camera className="h-6 w-6 shrink-0" aria-hidden="true" />
-              <span>Ambil Foto</span>
+              <span>Buka Kamera Scan (Senter + Panduan)</span>
             </button>
 
             <button
@@ -681,17 +807,6 @@ export function ScanPage({
             </button>
 
             <input
-              ref={inputKameraRef}
-              type="file"
-              accept="image/*"
-              capture="environment"
-              onChange={(e) => {
-                void handlePilihFile(e);
-              }}
-              className="sr-only"
-              aria-label="Ambil foto LJK siswa dengan kamera"
-            />
-            <input
               ref={inputGaleriRef}
               type="file"
               accept="image/*"
@@ -704,6 +819,21 @@ export function ScanPage({
           </div>
         </section>
       ) : null}
+
+      <KameraLjkModal
+        open={kameraTerbuka}
+        template={templateUntukKamera}
+        judul={
+          sesiAktif
+            ? `Scan Kelas ${sesiAktif.namaKelas}`
+            : `Scan ${ujian.nama}`
+        }
+        onTangkap={(hasil) => {
+          void handleTangkapKamera(hasil);
+        }}
+        onTutup={() => setKameraTerbuka(false)}
+        onFallbackGaleri={() => inputGaleriRef.current?.click()}
+      />
     </div>
   );
 }

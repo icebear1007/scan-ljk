@@ -958,6 +958,313 @@ function cekPergeseranGrid(
   };
 }
 
+/**
+ * Normalisasi pencahayaan & auto-kontras dokumen sambil mempertahankan rasio warna RGB
+ * (sehingga tinta cetak biru/cyan tetap bisa di-dropout, sementara bayangan hilang &
+ * arsiran pensil/pulpen menjadi jauh lebih tajam).
+ */
+export function tingkatkanKontrasDokumenRgba(
+  gambar: GambarMentahRgba,
+): GambarMentahRgba {
+  const { lebar, tinggi, data } = gambar;
+  if (lebar < 16 || tinggi < 16) return gambar;
+
+  // 1. Hitung peta kecerahan latar lokal (downsample 1/16 lalu box-blur 3-pass -> sangat cepat ~10ms)
+  const blok = Math.max(8, Math.round(Math.min(lebar, tinggi) / 48));
+  const gw = Math.max(4, Math.ceil(lebar / blok));
+  const gh = Math.max(4, Math.ceil(tinggi / blok));
+  const grid = new Float32Array(gw * gh);
+
+  for (let gy = 0; gy < gh; gy++) {
+    const y0 = gy * blok;
+    const y1 = Math.min(tinggi, y0 + blok);
+    for (let gx = 0; gx < gw; gx++) {
+      const x0 = gx * blok;
+      const x1 = Math.min(lebar, x0 + blok);
+      // Ambil persentil ~85 (latar kertas, abaikan tinta gelap) lewat histogram ringkas
+      const hist = new Uint16Array(64);
+      let tot = 0;
+      for (let y = y0; y < y1; y += 2) {
+        const baris = y * lebar;
+        for (let x = x0; x < x1; x += 2) {
+          const p = (baris + x) * 4;
+          const lum = (data[p] * 77 + data[p + 1] * 150 + data[p + 2] * 29) >> 8;
+          hist[lum >> 2]++;
+          tot++;
+        }
+      }
+      let latar = 230;
+      if (tot > 0) {
+        const target = Math.floor(tot * 0.85);
+        let kum = 0;
+        for (let b = 0; b < 64; b++) {
+          kum += hist[b];
+          if (kum >= target) {
+            latar = b * 4 + 2;
+            break;
+          }
+        }
+      }
+      grid[gy * gw + gx] = Math.max(60, latar);
+    }
+  }
+
+  // Haluskan peta latar 2 pass (3x3) agar transisi pencahayaan mulus tanpa halo
+  const tmp = new Float32Array(gw * gh);
+  for (let pass = 0; pass < 2; pass++) {
+    const src = pass === 0 ? grid : tmp;
+    const dst = pass === 0 ? tmp : grid;
+    for (let gy = 0; gy < gh; gy++) {
+      for (let gx = 0; gx < gw; gx++) {
+        let sum = 0;
+        let cnt = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+          const ny = gy + dy;
+          if (ny < 0 || ny >= gh) continue;
+          for (let dx = -1; dx <= 1; dx++) {
+            const nx = gx + dx;
+            if (nx < 0 || nx >= gw) continue;
+            sum += src[ny * gw + nx];
+            cnt++;
+          }
+        }
+        dst[gy * gw + gx] = sum / cnt;
+      }
+    }
+  }
+
+  // 2. Normalisasi per-piksel (interpolasi bilinear dari peta latar) + rentang kontras lembut
+  const hasil = new Uint8ClampedArray(data.length);
+  for (let y = 0; y < tinggi; y++) {
+    const fy = y / blok - 0.5;
+    const gy0 = Math.max(0, Math.min(gh - 1, Math.floor(fy)));
+    const gy1 = Math.min(gh - 1, gy0 + 1);
+    const wy = Math.max(0, Math.min(1, fy - gy0));
+    const baris = y * lebar;
+
+    for (let x = 0; x < lebar; x++) {
+      const fx = x / blok - 0.5;
+      const gx0 = Math.max(0, Math.min(gw - 1, Math.floor(fx)));
+      const gx1 = Math.min(gw - 1, gx0 + 1);
+      const wx = Math.max(0, Math.min(1, fx - gx0));
+
+      const bgTop =
+        grid[gy0 * gw + gx0] * (1 - wx) + grid[gy0 * gw + gx1] * wx;
+      const bgBot =
+        grid[gy1 * gw + gx0] * (1 - wx) + grid[gy1 * gw + gx1] * wx;
+      const bg = Math.max(60, bgTop * (1 - wy) + bgBot * wy);
+
+      const p = (baris + x) * 4;
+      const faktor = 244 / bg;
+      const rn = Math.min(255, data[p] * faktor);
+      const gn = Math.min(255, data[p + 1] * faktor);
+      const bn = Math.min(255, data[p + 2] * faktor);
+
+      // Rentang kontras lembut [26..232] -> [0..255] sambil menjaga warna RGB proporsional
+      const luma = 0.299 * rn + 0.587 * gn + 0.114 * bn;
+      let lumaBaru = ((luma - 26) / (232 - 26)) * 255;
+      if (lumaBaru < 0) lumaBaru = 0;
+      else if (lumaBaru > 255) lumaBaru = 255;
+
+      if (luma <= 1) {
+        hasil[p] = 0;
+        hasil[p + 1] = 0;
+        hasil[p + 2] = 0;
+      } else {
+        const skalaWarna = lumaBaru / luma;
+        hasil[p] = Math.min(255, Math.round(rn * skalaWarna));
+        hasil[p + 1] = Math.min(255, Math.round(gn * skalaWarna));
+        hasil[p + 2] = Math.min(255, Math.round(bn * skalaWarna));
+      }
+      hasil[p + 3] = 255;
+    }
+  }
+
+  return { lebar, tinggi, data: hasil };
+}
+
+/**
+ * Memeriksa apakah matriks homografi 3x3 (H) menghasilkan transformasi segi empat
+ * yang wajar (cembung, tidak terbalik, skala & distorsi masuk akal) sehingga
+ * pencocokan yang meleset tidak pernah merusak gambar.
+ */
+function apakahHomografiWajar(
+  hData: Float64Array,
+  lebar: number,
+  tinggi: number,
+): boolean {
+  if (hData.length < 9) return false;
+  const proyeksikan = (x: number, y: number): Titik | null => {
+    const w = hData[6] * x + hData[7] * y + hData[8];
+    if (!Number.isFinite(w) || Math.abs(w) < 1e-6) return null;
+    const px = (hData[0] * x + hData[1] * y + hData[2]) / w;
+    const py = (hData[3] * x + hData[4] * y + hData[5]) / w;
+    if (!Number.isFinite(px) || !Number.isFinite(py)) return null;
+    return { x: px, y: py };
+  };
+
+  const ka = proyeksikan(0, 0);
+  const kna = proyeksikan(lebar, 0);
+  const knb = proyeksikan(lebar, tinggi);
+  const kb = proyeksikan(0, tinggi);
+  if (!ka || !kna || !knb || !kb) return false;
+
+  const sudut: EmpatSudut = {
+    kiriAtas: ka,
+    kananAtas: kna,
+    kananBawah: knb,
+    kiriBawah: kb,
+  };
+  const evalGeo = evaluasiGeometriSegiEmpat(sudut, lebar, tinggi);
+  return (
+    evalGeo.sah &&
+    evalGeo.rasioArea >= 0.45 &&
+    evalGeo.rasioArea <= 2.0 &&
+    evalGeo.rasioDistorsiSisi <= 1.55 &&
+    evalGeo.kemiringanDerajat <= 25
+  );
+}
+
+/**
+ * Menyelaraskan foto terhadap `gambarAcuan` (gambarContoh kosong milik template)
+ * menggunakan fitur visual CLAHE + ORB + RANSAC Homography.
+ *
+ * Keunggulan: tidak memerlukan 4 kotak hitam di pojok LJK; kop, teks, garis tabel,
+ * dan sudut bingkai formulir otomatis menjadi jangkar virtual yang tahan terhadap
+ * rotasi, skala, geser, bayangan, maupun bulatan yang sudah diisi/dilingkari siswa.
+ */
+function selaraskanDenganGambarAcuan(
+  cv: CV,
+  lurusRgba: Mat,
+  gambarAcuan: GambarMentahRgba,
+  pool: PoolMat,
+): { mat: Mat; diselaraskan: boolean; jumlahJangkar: number } {
+  const lebarStd = lurusRgba.cols;
+  const tinggiStd = lurusRgba.rows;
+
+  const acuanAsli = buatMatDariRgba(cv, gambarAcuan, pool);
+  const acuanStd = pool.catat(new cv.Mat());
+  if (acuanAsli.cols === lebarStd && acuanAsli.rows === tinggiStd) {
+    acuanAsli.copyTo(acuanStd);
+  } else {
+    cv.resize(
+      acuanAsli,
+      acuanStd,
+      new cv.Size(lebarStd, tinggiStd),
+      0,
+      0,
+      cv.INTER_AREA,
+    );
+  }
+
+  // Resolusi kerja sisi terpanjang 1000 px agar teks/logo tajam untuk ORB namun cepat (< 450 ms)
+  const sisiTerpanjang = Math.max(lebarStd, tinggiStd);
+  const skala = sisiTerpanjang > 1000 ? 1000 / sisiTerpanjang : 1;
+  const wKerja = Math.max(160, Math.round(lebarStd * skala));
+  const hKerja = Math.max(160, Math.round(tinggiStd * skala));
+
+  const targetKecil = pool.catat(new cv.Mat());
+  const refKecil = pool.catat(new cv.Mat());
+  cv.resize(lurusRgba, targetKecil, new cv.Size(wKerja, hKerja), 0, 0, cv.INTER_AREA);
+  cv.resize(acuanStd, refKecil, new cv.Size(wKerja, hKerja), 0, 0, cv.INTER_AREA);
+
+  const targetGray = pool.catat(new cv.Mat());
+  const refGray = pool.catat(new cv.Mat());
+  cv.cvtColor(targetKecil, targetGray, cv.COLOR_RGBA2GRAY);
+  cv.cvtColor(refKecil, refGray, cv.COLOR_RGBA2GRAY);
+
+  const clahe = pool.catat(new cv.CLAHE(3.0, new cv.Size(8, 8)));
+  const targetClahe = pool.catat(new cv.Mat());
+  const refClahe = pool.catat(new cv.Mat());
+  clahe.apply(targetGray, targetClahe);
+  clahe.apply(refGray, refClahe);
+
+  const orb = pool.catat(new cv.ORB(1500));
+  const kpRef = pool.catat(new cv.KeyPointVector());
+  const kpTgt = pool.catat(new cv.KeyPointVector());
+  const descRef = pool.catat(new cv.Mat());
+  const descTgt = pool.catat(new cv.Mat());
+  const maskKosong = pool.catat(new cv.Mat());
+
+  orb.detectAndCompute(refClahe, maskKosong, kpRef, descRef);
+  orb.detectAndCompute(targetClahe, maskKosong, kpTgt, descTgt);
+
+  if (descRef.rows < 12 || descTgt.rows < 12) {
+    return { mat: lurusRgba, diselaraskan: false, jumlahJangkar: 0 };
+  }
+
+  const bf = pool.catat(new cv.BFMatcher(cv.NORM_HAMMING, false));
+  const matches = pool.catat(new cv.DMatchVectorVector());
+  bf.knnMatch(descTgt, descRef, matches, 2);
+
+  const goodSrc: number[] = [];
+  const goodDst: number[] = [];
+
+  for (let i = 0; i < matches.size(); i++) {
+    const mVec = matches.get(i);
+    try {
+      if (mVec.size() >= 2) {
+        const m = mVec.get(0);
+        const n = mVec.get(1);
+        if (m.distance < 0.78 * n.distance) {
+          const ptT = kpTgt.get(m.queryIdx).pt;
+          const ptR = kpRef.get(m.trainIdx).pt;
+          goodSrc.push(ptT.x / skala, ptT.y / skala);
+          goodDst.push(ptR.x / skala, ptR.y / skala);
+        }
+      }
+    } finally {
+      mVec.delete();
+    }
+  }
+
+  const jumlahCocok = goodSrc.length / 2;
+  if (jumlahCocok < 10) {
+    return { mat: lurusRgba, diselaraskan: false, jumlahJangkar: jumlahCocok };
+  }
+
+  const srcMat = pool.catat(
+    cv.matFromArray(jumlahCocok, 1, cv.CV_32FC2, goodSrc),
+  );
+  const dstMat = pool.catat(
+    cv.matFromArray(jumlahCocok, 1, cv.CV_32FC2, goodDst),
+  );
+  const inlierMask = pool.catat(new cv.Mat());
+  const H = pool.catat(
+    cv.findHomography(srcMat, dstMat, cv.RANSAC, 5.0, inlierMask),
+  );
+
+  if (H.empty() || H.rows !== 3 || H.cols !== 3) {
+    return { mat: lurusRgba, diselaraskan: false, jumlahJangkar: 0 };
+  }
+
+  let jumlahInlier = 0;
+  for (let i = 0; i < inlierMask.rows; i++) {
+    if (inlierMask.ucharAt(i, 0)) jumlahInlier++;
+  }
+
+  if (jumlahInlier < 10) {
+    return { mat: lurusRgba, diselaraskan: false, jumlahJangkar: jumlahInlier };
+  }
+
+  const hData = new Float64Array(H.data64F);
+  if (!apakahHomografiWajar(hData, lebarStd, tinggiStd)) {
+    return { mat: lurusRgba, diselaraskan: false, jumlahJangkar: jumlahInlier };
+  }
+
+  const hasil = pool.catat(new cv.Mat());
+  cv.warpPerspective(
+    lurusRgba,
+    hasil,
+    H,
+    new cv.Size(lebarStd, tinggiStd),
+    cv.INTER_LINEAR,
+    cv.BORDER_REPLICATE,
+  );
+
+  return { mat: hasil, diselaraskan: true, jumlahJangkar: jumlahInlier };
+}
+
 function luruskanPerspektif(
   cv: CV,
   sumber: Mat,
@@ -1191,7 +1498,10 @@ export function bacaLjkDenganOpenCv(
 
   try {
     const { template, pengaturan, kunciJawaban, sudutManual } = opsi;
-    const rgbaAsli = buatMatDariRgba(cv, gambar, pool);
+    const gambarMasuk = opsi.tingkatkanKontras
+      ? tingkatkanKontrasDokumenRgba(gambar)
+      : gambar;
+    const rgbaAsli = buatMatDariRgba(cv, gambarMasuk, pool);
 
     // 1. Resize foto ke lebar maks 1600 piksel
     let skalaKeKerja = 1;
@@ -1349,6 +1659,24 @@ export function bacaLjkDenganOpenCv(
         pool,
       );
     }
+
+    // 4b. Jika gambar contoh template tersedia (dan bukan sudut manual), lakukan penyelarasan
+    //     jangkar visual otomatis (virtual fiducials) agar LJK tanpa 4 kotak hitam tetap presisi ~1 px
+    if (opsi.gambarAcuan && !sudutManual) {
+      const hasilSelaras = selaraskanDenganGambarAcuan(
+        cv,
+        lurusRgba,
+        opsi.gambarAcuan,
+        pool,
+      );
+      if (hasilSelaras.diselaraskan) {
+        lurusRgba = hasilSelaras.mat;
+        if (hasilSelaras.jumlahJangkar >= 3 && metodeDeteksi === 'langsung') {
+          metodeDeteksi = 'jangkar-template';
+        }
+      }
+    }
+
     const lurusGray = pool.catat(new cv.Mat());
     cv.cvtColor(lurusRgba, lurusGray, cv.COLOR_RGBA2GRAY);
 
@@ -1483,7 +1811,7 @@ export function bacaLjkDenganOpenCv(
       tinggiStd,
       semuaTitikBulatan,
     );
-    if (cekGeser.bergeser) {
+    if (cekGeser.bergeser && metodeDeteksi !== 'jangkar-template') {
       peringatan.push({
         kode: 'posisi-bergeser',
         pesan: 'Posisi kertas tampak tidak sejajar, mohon foto ulang.',

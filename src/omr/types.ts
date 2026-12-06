@@ -17,6 +17,7 @@ export type MetodeDeteksiKertas =
   | 'tepi-kertas'
   | 'manual'
   | 'langsung'
+  | 'jangkar-template'
   | 'gagal';
 
 export type StatusBulatan = 'terisi' | 'kosong' | 'ragu';
@@ -120,6 +121,10 @@ export interface OpsiBacaLJK {
   sudutManual?: EmpatSudut;
   /** Jika true, lewati deteksi sudut & koreksi perspektif (pakai foto utuh apa adanya). */
   tanpaKoreksiSudut?: boolean;
+  /** Gambar contoh kosong milik template (sudah lurus) untuk penyelarasan jangkar otomatis tanpa kotak hitam. */
+  gambarAcuan?: GambarMentahRgba;
+  /** Jika true (bawaan true saat memakai kamera built-in), lakukan normalisasi cahaya & auto-kontras dokumen. */
+  tingkatkanKontras?: boolean;
   sertakanGambarLurus?: boolean;
 }
 

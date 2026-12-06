@@ -24,6 +24,10 @@ import {
   type FormEvent,
 } from 'react';
 import {
+  KameraLjkModal,
+  type HasilJepretKamera,
+} from '../components/scan/KameraLjkModal.tsx';
+import {
   BubbleGridMarker,
   type DraftBlokJawaban,
   type DraftBlokNama,
@@ -188,13 +192,14 @@ export function BuatTemplatePage({
   const [tampilkanTandaUji, setTampilkanTandaUji] = useState(true);
 
   // Status proses & galat umum
+  const [modeKameraAktif, setModeKameraAktif] = useState<
+    null | 'kosong' | 'uji'
+  >(null);
   const [sedangProses, setSedangProses] = useState(false);
   const [pesanProses, setPesanProses] = useState('');
   const [galatUmum, setGalatUmum] = useState<string | null>(null);
 
-  const inputKameraKosongRef = useRef<HTMLInputElement>(null);
   const inputGaleriKosongRef = useRef<HTMLInputElement>(null);
-  const inputKameraUjiRef = useRef<HTMLInputElement>(null);
   const inputGaleriUjiRef = useRef<HTMLInputElement>(null);
 
   // Buat object URL aman untuk gambar contoh yang sudah tersimpan (saat mode Ubah)
@@ -703,6 +708,15 @@ export function BuatTemplatePage({
     setPesanProses('Sedang membaca LJK uji memakai template baru...');
 
     try {
+      let gambarAcuan: GambarMentahRgba | undefined;
+      if (modeAktif !== 'manual' && fotoLurusBlob) {
+        try {
+          gambarAcuan = await ubahFileGambarKeRgba(fotoLurusBlob, 1600);
+        } catch {
+          // Lanjut tanpa acuan jika decode gagal
+        }
+      }
+
       const hasil = await bacaLjkDiWorker(gambarRgba, {
         template: draftTemplate,
         pengaturan,
@@ -710,6 +724,7 @@ export function BuatTemplatePage({
         ...(modeAktif === 'manual' && opsiMode?.sudutManual
           ? { sudutManual: opsiMode.sudutManual }
           : {}),
+        ...(gambarAcuan ? { gambarAcuan } : {}),
         sertakanGambarLurus: true,
       });
 
@@ -727,6 +742,32 @@ export function BuatTemplatePage({
     } finally {
       setSedangProses(false);
       setPesanProses('');
+    }
+  };
+
+  const handleTangkapKameraBuiltIn = async (hasil: HasilJepretKamera) => {
+    const targetMode = modeKameraAktif;
+    setModeKameraAktif(null);
+    const rgbaDipakai = hasil.pakaiAutoKontras
+      ? hasil.rgbaKontras
+      : hasil.rgbaAsli;
+
+    if (targetMode === 'kosong') {
+      await prosesFotoLjkKosong(rgbaDipakai);
+    } else if (targetMode === 'uji') {
+      const previewUrl = ubahRgbaKeDataUrl(rgbaDipakai, 0.84);
+      const sudutPenuh: EmpatSudut = {
+        kiriAtas: { x: 0, y: 0 },
+        kananAtas: { x: Math.max(1, rgbaDipakai.lebar - 1), y: 0 },
+        kananBawah: {
+          x: Math.max(1, rgbaDipakai.lebar - 1),
+          y: Math.max(1, rgbaDipakai.tinggi - 1),
+        },
+        kiriBawah: { x: 0, y: Math.max(1, rgbaDipakai.tinggi - 1) },
+      };
+      setFotoUjiMentah({ rgba: rgbaDipakai, previewUrl, sudut: sudutPenuh });
+      setModePosisiUji('langsung');
+      await jalankanUjiTemplate(rgbaDipakai, { mode: 'langsung' });
     }
   };
 
@@ -1257,11 +1298,11 @@ export function BuatTemplatePage({
             <button
               type="button"
               disabled={sedangProses}
-              onClick={() => inputKameraKosongRef.current?.click()}
+              onClick={() => setModeKameraAktif('kosong')}
               className="inline-flex min-h-14 w-full items-center justify-center gap-2.5 rounded-xl bg-blue-900 px-4 py-3 text-base font-bold text-white hover:bg-blue-800 active:bg-blue-950 disabled:opacity-50"
             >
               <Camera className="h-5 w-5 shrink-0" aria-hidden="true" />
-              <span>Ambil Foto dari Kamera</span>
+              <span>Buka Kamera (Senter + Panduan)</span>
             </button>
 
             <button
@@ -1285,17 +1326,6 @@ export function BuatTemplatePage({
               <span>Atau Pakai Contoh LJK Kosong (40 Soal) untuk Latihan</span>
             </button>
 
-            <input
-              ref={inputKameraKosongRef}
-              type="file"
-              accept="image/*"
-              capture="environment"
-              onChange={(e) => {
-                void handlePilihFotoKosong(e);
-              }}
-              className="sr-only"
-              aria-label="Ambil foto LJK kosong dengan kamera"
-            />
             <input
               ref={inputGaleriKosongRef}
               type="file"
@@ -1993,11 +2023,11 @@ export function BuatTemplatePage({
               <button
                 type="button"
                 disabled={sedangProses}
-                onClick={() => inputKameraUjiRef.current?.click()}
+                onClick={() => setModeKameraAktif('uji')}
                 className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border-2 border-blue-900 bg-white px-4 py-3 text-sm font-bold text-blue-900 hover:bg-blue-50 disabled:opacity-50"
               >
                 <Camera className="h-5 w-5 shrink-0" aria-hidden="true" />
-                <span>Foto LJK Terisi</span>
+                <span>Kamera Uji (Senter + Panduan)</span>
               </button>
               <button
                 type="button"
@@ -2021,17 +2051,6 @@ export function BuatTemplatePage({
               <span>Uji Cepat dengan Simulasi LJK Terisi</span>
             </button>
 
-            <input
-              ref={inputKameraUjiRef}
-              type="file"
-              accept="image/*"
-              capture="environment"
-              onChange={(e) => {
-                void handlePilihFotoUji(e);
-              }}
-              className="sr-only"
-              aria-label="Potret LJK terisi untuk menguji template"
-            />
             <input
               ref={inputGaleriUjiRef}
               type="file"
@@ -2280,6 +2299,27 @@ export function BuatTemplatePage({
           </div>
         </section>
       ) : null}
+
+      <KameraLjkModal
+        open={modeKameraAktif !== null}
+        template={modeKameraAktif === 'uji' ? draftTemplate : null}
+        judul={
+          modeKameraAktif === 'uji'
+            ? 'Kamera Uji Template LJK'
+            : 'Kamera Foto LJK Kosong'
+        }
+        onTangkap={(hasil) => {
+          void handleTangkapKameraBuiltIn(hasil);
+        }}
+        onTutup={() => setModeKameraAktif(null)}
+        onFallbackGaleri={() => {
+          if (modeKameraAktif === 'uji') {
+            inputGaleriUjiRef.current?.click();
+          } else {
+            inputGaleriKosongRef.current?.click();
+          }
+        }}
+      />
     </div>
   );
 }

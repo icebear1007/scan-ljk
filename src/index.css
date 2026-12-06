@@ -51,6 +51,26 @@
     overscroll-behavior: contain;
   }
 
+  /* Kamera built-in fullscreen: scope display pada [open] agar state tertutup tidak tertimpa */
+  dialog.kamera-dialog[open] {
+    display: flex;
+    flex-direction: column;
+    width: 100dvw;
+    height: 100dvh;
+    max-width: 100dvw;
+    max-height: 100dvh;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background-color: #020617;
+    color: #ffffff;
+    overflow: hidden;
+  }
+
+  dialog.kamera-dialog::backdrop {
+    background-color: #020617;
+  }
+
   input[type="checkbox"][switch] {
     accent-color: #1e3a8a;
     cursor: pointer;
