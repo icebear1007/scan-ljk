@@ -3,13 +3,14 @@ import { lazy, Suspense, useEffect, useState } from 'react';
 import { useRegisterSW } from 'virtual:pwa-register/react';
 import { AppHeader } from './components/AppHeader';
 import { BottomNav } from './components/BottomNav';
+import { useCloudSync } from './hooks/useCloudSync';
 import { usePwaInstall } from './hooks/usePwaInstall';
 import { useStatusPerangkat } from './hooks/useStatusPerangkat';
 import { BerandaPage } from './pages/BerandaPage';
 import { PengaturanPage } from './pages/PengaturanPage';
 import type { HasilSiapTampil } from './pages/ScanPage';
 import { TemplatePage } from './pages/TemplatePage';
-import type { HasilScan, TemplateLJK, Ujian } from './types/ljk';
+import type { HasilScan, SesiScan, TemplateLJK, Ujian } from './types/ljk';
 import { SCREEN_TITLES, type MainTab, type ScreenId } from './types/navigation';
 
 // Pemecahan kode per halaman sekunder agar pembukaan awal aplikasi tetap ringan di HP
@@ -72,6 +73,7 @@ export function App() {
 
   // State Layar 5 (Scan), Layar 6 (Hasil Scan), & Layar 7 (Rekap Ujian)
   const [ujianAktif, setUjianAktif] = useState<Ujian | null>(null);
+  const [sesiAktif, setSesiAktif] = useState<SesiScan | null>(null);
   const [hasilScanBaru, setHasilScanBaru] = useState<HasilSiapTampil | null>(
     null,
   );
@@ -83,6 +85,7 @@ export function App() {
   const { canInstall, isInstalled, promptInstall } = usePwaInstall();
   const { isOffline, infoRuang, penyimpananPersisten, segarkanInfoRuang } =
     useStatusPerangkat();
+  const cloudSync = useCloudSync(isOffline);
   const {
     offlineReady: [offlineReady],
     needRefresh: [needRefresh, setNeedRefresh],
@@ -156,10 +159,13 @@ export function App() {
     scan: {
       title: 'Scan LJK',
       subtitle: ujianAktif
-        ? `${ujianAktif.nama} · Kelas ${ujianAktif.kelas}`
+        ? sesiAktif
+          ? `${ujianAktif.nama} · Sesi ${sesiAktif.namaKelas}`
+          : `${ujianAktif.nama} · Pilih sesi kelas lokal`
         : 'Potret atau unggah lembar jawaban siswa',
       onBack: () => {
         setHasilScanBaru(null);
+        setSesiAktif(null);
         setPesanScan(null);
         setScreen('beranda');
       },
@@ -278,6 +284,7 @@ export function App() {
             }}
             onScanExam={(ujian) => {
               setUjianAktif(ujian);
+              setSesiAktif(null);
               setHasilScanBaru(null);
               setHasilTersimpanEdit(null);
               setPesanScan(null);
@@ -286,6 +293,7 @@ export function App() {
             }}
             onOpenRekap={(ujian) => {
               setUjianAktif(ujian);
+              setSesiAktif(null);
               setHasilScanBaru(null);
               setHasilTersimpanEdit(null);
               setPesanRekap(null);
@@ -303,6 +311,8 @@ export function App() {
               void promptInstall();
             }}
             infoRuang={infoRuang}
+            cloudSync={cloudSync}
+            isOffline={isOffline}
             pesanBanner={pesanBeranda}
             onTutupBanner={() => setPesanBeranda(null)}
           />
@@ -320,6 +330,9 @@ export function App() {
               setPesanTemplate(null);
               setScreen('buat-template');
             }}
+            cloudSync={cloudSync}
+            isOffline={isOffline}
+            onOpenPengaturan={() => setScreen('pengaturan')}
             pesanBanner={pesanTemplate}
             onTutupBanner={() => setPesanTemplate(null)}
           />
@@ -338,6 +351,15 @@ export function App() {
               void promptInstall();
             }}
             onOpenUjiMesin={() => setScreen('uji-mesin')}
+            cloudSync={cloudSync}
+            onDataDipulihkan={() => {
+              setTemplateSedangDiubah(null);
+              setUjianSedangDiubah(null);
+              setUjianAktif(null);
+              setSesiAktif(null);
+              setHasilScanBaru(null);
+              setHasilTersimpanEdit(null);
+            }}
           />
         ) : null}
 
@@ -386,6 +408,8 @@ export function App() {
           {screen === 'scan' && ujianAktif ? (
             <ScanPage
               ujian={ujianAktif}
+              sesiAktif={sesiAktif}
+              onPilihSesi={setSesiAktif}
               pesanBanner={pesanScan}
               onTutupBanner={() => setPesanScan(null)}
               onHasilSiap={(data) => {
@@ -403,6 +427,7 @@ export function App() {
             <HasilScanPage
               key={hasilTersimpanEdit?.id ?? 'scan-baru'}
               ujian={ujianAktif}
+              sesiAktif={sesiAktif}
               hasilBacaBaru={hasilScanBaru?.hasilBaca}
               fotoLurusBlobBaru={hasilScanBaru?.fotoLurusBlob}
               hasilTersimpan={hasilTersimpanEdit}
@@ -453,6 +478,7 @@ export function App() {
           onSelectTab={(tab) => {
             setTemplateSedangDiubah(null);
             setUjianSedangDiubah(null);
+            setSesiAktif(null);
             setHasilScanBaru(null);
             setHasilTersimpanEdit(null);
             setScreen(tab);

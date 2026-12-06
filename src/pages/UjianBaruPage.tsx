@@ -72,7 +72,12 @@ export function UjianBaruPage({
   }, [modeUbah, daftarTemplate, idTemplateDipilih]);
 
   const templateAktif: TemplateLJK | null = (() => {
-    if (modeUbah && ujianAwal && idTemplateDipilih === ujianAwal.idTemplate) {
+    if (
+      modeUbah &&
+      ujianAwal &&
+      idTemplateDipilih === ujianAwal.idTemplate &&
+      jumlahScanTerkait > 0
+    ) {
       return ujianAwal.salinanTemplate;
     }
     return (

@@ -57,6 +57,7 @@ export function KunciJawabanEditor({
   }>({ karakterTidakSah: [], kelebihanHuruf: 0 });
 
   // State Scan LJK Kunci
+  const [fotoKunciSudahLurus, setFotoKunciSudahLurus] = useState(true);
   const [sedangScan, setSedangScan] = useState(false);
   const [galatScan, setGalatScan] = useState<string | null>(null);
   const [hasilScanKunci, setHasilScanKunci] = useState<{
@@ -132,7 +133,10 @@ export function KunciJawabanEditor({
     onChange(kosong);
   };
 
-  const prosesFotoKunci = async (gambarRgba: GambarMentahRgba) => {
+  const prosesFotoKunci = async (
+    gambarRgba: GambarMentahRgba,
+    tanpaKoreksiSudut = fotoKunciSudahLurus,
+  ) => {
     setSedangScan(true);
     setGalatScan(null);
 
@@ -140,6 +144,7 @@ export function KunciJawabanEditor({
       const hasil = await bacaLjkDiWorker(gambarRgba, {
         template,
         pengaturan,
+        ...(tanpaKoreksiSudut ? { tanpaKoreksiSudut: true } : {}),
         sertakanGambarLurus: true,
       });
 
@@ -188,7 +193,7 @@ export function KunciJawabanEditor({
     setGalatScan(null);
     try {
       const rgba = await ubahFileGambarKeRgba(file, 1600);
-      await prosesFotoKunci(rgba);
+      await prosesFotoKunci(rgba, fotoKunciSudahLurus);
     } catch (err) {
       setSedangScan(false);
       setGalatScan(
@@ -212,7 +217,7 @@ export function KunciJawabanEditor({
         bayangan: 30,
         tanpaPenandaSudut: template.jenisPenanda === 'tepi-kertas',
       });
-      await prosesFotoKunci(rgba);
+      await prosesFotoKunci(rgba, false);
     } catch (err) {
       setSedangScan(false);
       setGalatScan(
@@ -434,6 +439,18 @@ export function KunciJawabanEditor({
               potret atau unggah fotonya. Aplikasi akan mengisi seluruh kunci
               secara otomatis.
             </p>
+
+            <label className="flex min-h-12 cursor-pointer items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900">
+              <input
+                type="checkbox"
+                checked={fotoKunciSudahLurus}
+                onChange={(e) => setFotoKunciSudahLurus(e.target.checked)}
+                className="h-5 w-5 shrink-0"
+              />
+              <span>
+                Foto sudah lurus (pakai foto utuh tanpa koreksi sudut otomatis)
+              </span>
+            </label>
 
             {sedangScan ? (
               <div

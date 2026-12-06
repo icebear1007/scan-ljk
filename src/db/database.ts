@@ -3,6 +3,7 @@ import {
   PENGATURAN_AWAL,
   type HasilScan,
   type PengaturanAplikasi,
+  type SesiScan,
   type TemplateLJK,
   type Ujian,
 } from '../types/ljk.ts';
@@ -10,6 +11,7 @@ import {
 export class KoreksiLJKDatabase extends Dexie {
   templates!: EntityTable<TemplateLJK, 'id'>;
   ujians!: EntityTable<Ujian, 'id'>;
+  sesiScans!: EntityTable<SesiScan, 'id'>;
   hasilScans!: EntityTable<HasilScan, 'id'>;
   pengaturan!: EntityTable<PengaturanAplikasi, 'id'>;
 
@@ -21,6 +23,15 @@ export class KoreksiLJKDatabase extends Dexie {
       ujians: 'id, nama, kelas, idTemplate, tanggalDibuat',
       hasilScans:
         'id, idUjian, kelas, [idUjian+kelas], [idUjian+identitasSiswa], tanggalScan',
+      pengaturan: 'id',
+    });
+
+    this.version(2).stores({
+      templates: 'id, nama, tanggalDiubah, tanggalDibuat',
+      ujians: 'id, nama, kelas, idTemplate, tanggalDibuat',
+      sesiScans: 'id, idUjian, [idUjian+namaKelas], tanggalTerakhirScan',
+      hasilScans:
+        'id, idUjian, idSesi, kelas, [idUjian+kelas], [idUjian+identitasSiswa], tanggalScan',
       pengaturan: 'id',
     });
   }
@@ -124,10 +135,17 @@ export async function hapusSemuaData(
 ): Promise<void> {
   await database.transaction(
     'rw',
-    [database.templates, database.ujians, database.hasilScans, database.pengaturan],
+    [
+      database.templates,
+      database.ujians,
+      database.sesiScans,
+      database.hasilScans,
+      database.pengaturan,
+    ],
     async () => {
       await database.templates.clear();
       await database.ujians.clear();
+      await database.sesiScans.clear();
       await database.hasilScans.clear();
       await database.pengaturan.clear();
       await database.pengaturan.put({ ...PENGATURAN_AWAL });

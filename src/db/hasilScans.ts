@@ -6,6 +6,7 @@ import type {
   StatusJawaban,
 } from '../types/ljk.ts';
 import { buatId, db, type KoreksiLJKDatabase } from './database.ts';
+import { sentuhSesiScan } from './sesiScans.ts';
 
 export interface HasilHitungUlang {
   statusPerNomor: StatusJawaban[];
@@ -104,9 +105,11 @@ export async function cariDuplikatSiswa(
   identitasSiswa: string,
   kecualiId?: string,
   database: KoreksiLJKDatabase = db,
+  filterKelas?: string,
 ): Promise<HasilScan | null> {
   const normal = identitasSiswa.trim().toLowerCase();
   if (!normal) return null;
+  const kelasNormal = filterKelas?.trim().toLowerCase();
 
   const semua = await database.hasilScans
     .where('idUjian')
@@ -117,13 +120,15 @@ export async function cariDuplikatSiswa(
     semua.find(
       (item) =>
         item.id !== kecualiId &&
-        item.identitasSiswa.trim().toLowerCase() === normal,
+        item.identitasSiswa.trim().toLowerCase() === normal &&
+        (!kelasNormal || item.kelas.trim().toLowerCase() === kelasNormal),
     ) ?? null
   );
 }
 
 export interface InputSimpanHasilScan {
   idUjian: string;
+  idSesi?: string;
   kelas: string;
   identitasSiswa: string;
   jawabanTerbaca: string[];
@@ -145,6 +150,7 @@ export async function simpanHasilScanBaru(
   const hasil: HasilScan = {
     id: buatId(),
     idUjian: input.idUjian,
+    ...(input.idSesi ? { idSesi: input.idSesi } : {}),
     kelas: input.kelas.trim(),
     identitasSiswa: input.identitasSiswa.trim(),
     jawabanTerbaca: [...input.jawabanTerbaca],
@@ -162,6 +168,9 @@ export async function simpanHasilScanBaru(
   };
 
   await database.hasilScans.put(hasil);
+  if (input.idSesi) {
+    await sentuhSesiScan(input.idSesi, database);
+  }
   return hasil;
 }
 
@@ -174,6 +183,11 @@ export async function timpaHasilScan(
   const hasil: HasilScan = {
     id: lama ? lama.id : idLama,
     idUjian: input.idUjian,
+    ...(input.idSesi
+      ? { idSesi: input.idSesi }
+      : lama?.idSesi
+        ? { idSesi: lama.idSesi }
+        : {}),
     kelas: input.kelas.trim(),
     identitasSiswa: input.identitasSiswa.trim(),
     jawabanTerbaca: [...input.jawabanTerbaca],
@@ -191,6 +205,9 @@ export async function timpaHasilScan(
   };
 
   await database.hasilScans.put(hasil);
+  if (input.idSesi) {
+    await sentuhSesiScan(input.idSesi, database);
+  }
   return hasil;
 }
 

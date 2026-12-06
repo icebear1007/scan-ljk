@@ -199,4 +199,31 @@ describe('Penyimpanan Dexie & Cadangan/Pemulihan', () => {
     const nama = buatNamaFileCadangan(new Date(2026, 10, 21));
     assert.equal(nama, 'Cadangan_KoreksiLJK_2026-11-21.json');
   });
+
+  it('memulihkan file cadangan dengan UTF-8 BOM, sesi scan, dan gambar kosong tanpa gagal', async () => {
+    const template = buatContohTemplate();
+    template.gambarContoh = new Blob([], { type: 'image/jpeg' }); // Blob kosong
+    await testDb.templates.put(template);
+
+    await testDb.sesiScans.put({
+      id: buatId(),
+      idUjian: 'u-1',
+      namaKelas: 'IX-A',
+      tanggalDibuat: '2026-12-06T01:00:00.000Z',
+      tanggalTerakhirScan: '2026-12-06T01:30:00.000Z',
+    });
+
+    const cadangan = await buatObjekCadangan(testDb);
+    const jsonDenganBom = `\uFEFF${JSON.stringify(cadangan)}`;
+    const { cadangan: tervalidasi } = bacaDanValidasiCadangan(jsonDenganBom);
+
+    await hapusSemuaData(testDb);
+    assert.equal(await testDb.sesiScans.count(), 0);
+
+    await pulihkanDariCadangan(tervalidasi, testDb);
+    assert.equal(await testDb.templates.count(), 1);
+    assert.equal(await testDb.sesiScans.count(), 1);
+    const sesiPulih = (await testDb.sesiScans.toArray())[0];
+    assert.equal(sesiPulih.namaKelas, 'IX-A');
+  });
 });

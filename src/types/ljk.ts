@@ -61,6 +61,19 @@ export interface Ujian {
   salinanTemplate: TemplateLJK;
   kunciJawaban: string[];
   tanggalDibuat: string;
+  tanggalDiubah?: string;
+}
+
+/**
+ * Sesi scan lokal per kelas. Disimpan hanya di perangkat (IndexedDB),
+ * tidak pernah diunggah ke database online agar database tetap ringan.
+ */
+export interface SesiScan {
+  id: string;
+  idUjian: string;
+  namaKelas: string;
+  tanggalDibuat: string;
+  tanggalTerakhirScan: string;
 }
 
 export type StatusJawaban = 'benar' | 'salah' | 'kosong' | 'ganda' | 'ragu';
@@ -68,6 +81,8 @@ export type StatusJawaban = 'benar' | 'salah' | 'kosong' | 'ganda' | 'ragu';
 export interface HasilScan {
   id: string;
   idUjian: string;
+  /** Referensi ke sesi scan lokal per kelas (opsional untuk kompatibilitas data lama). */
+  idSesi?: string;
   kelas: string;
   identitasSiswa: string;
   jawabanTerbaca: string[];

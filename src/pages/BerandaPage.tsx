@@ -5,10 +5,12 @@ import {
   Bell,
   Camera,
   ClipboardList,
+  Cloud,
   Download,
   HardDrive,
   KeyRound,
   Plus,
+  RefreshCw,
   Trash2,
 } from 'lucide-react';
 import { useState } from 'react';
@@ -16,6 +18,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
 import { unduhFileCadangan } from '../db/backup.ts';
 import { ambilPengaturan, db } from '../db/database.ts';
 import { hapusUjian } from '../db/ujians.ts';
+import type { StatusCloudSync } from '../hooks/useCloudSync.ts';
 import { PENGATURAN_AWAL, type Ujian } from '../types/ljk.ts';
 import {
   evaluasiPengingatCadangan,
@@ -31,6 +34,8 @@ interface BerandaPageProps {
   canInstall: boolean;
   onInstall: () => void;
   infoRuang?: EvaluasiRuangPenyimpanan | null;
+  cloudSync?: StatusCloudSync;
+  isOffline?: boolean;
   pesanBanner?: string | null;
   onTutupBanner?: () => void;
 }
@@ -44,6 +49,8 @@ export function BerandaPage({
   canInstall,
   onInstall,
   infoRuang,
+  cloudSync,
+  isOffline = false,
   pesanBanner,
   onTutupBanner,
 }: BerandaPageProps) {
@@ -257,7 +264,28 @@ export function BerandaPage({
       </button>
 
       <section className="space-y-3">
-        <h2 className="text-base font-bold text-slate-800">Ujian Terbaru</h2>
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-base font-bold text-slate-800">Ujian Terbaru</h2>
+          {cloudSync?.terkonfigurasi ? (
+            <button
+              type="button"
+              disabled={cloudSync.sedangSinkron || isOffline}
+              onClick={() => {
+                void cloudSync.sinkronkanSekarang();
+              }}
+              className="inline-flex min-h-12 items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-950 hover:bg-emerald-100 disabled:opacity-50"
+            >
+              {cloudSync.sedangSinkron ? (
+                <RefreshCw className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Cloud className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span>
+                {cloudSync.sedangSinkron ? 'Menyinkronkan...' : 'Sinkron Online'}
+              </span>
+            </button>
+          ) : null}
+        </div>
 
         {!daftarUjian || daftarUjian.length === 0 ? (
           <div className="rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-xs">

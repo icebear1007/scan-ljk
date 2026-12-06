@@ -3,21 +3,65 @@ import {
   AlertTriangle,
   Camera,
   Check,
+  FolderKanban,
+  HardDrive,
+  Plus,
   RotateCcw,
   Upload,
 } from 'lucide-react';
-import { useRef, useState, type ChangeEvent } from 'react';
+import { useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { CornerAdjuster } from '../components/template/CornerAdjuster.tsx';
 import { ambilPengaturan, db } from '../db/database.ts';
+import {
+  ambilSesiUjian,
+  buatAtauAmbilSesiKelas,
+} from '../db/sesiScans.ts';
 import { daftarHurufSah } from '../db/ujians.ts';
 import {
   bacaLjkDiWorker,
   buatContohLjkDiWorker,
+  deteksiKertasDiWorker,
   ubahFileGambarKeRgba,
   ubahRgbaKeDataUrl,
   ubahRgbaKeJpegBlob,
 } from '../omr/omrClient.ts';
-import type { GambarMentahRgba, HasilBacaLJK } from '../omr/types.ts';
-import { PENGATURAN_AWAL, type Ujian } from '../types/ljk.ts';
+import type {
+  EmpatSudut,
+  GambarMentahRgba,
+  HasilBacaLJK,
+} from '../omr/types.ts';
+import { PENGATURAN_AWAL, type SesiScan, type Ujian } from '../types/ljk.ts';
+
+type ModePosisiScan = 'langsung' | 'otomatis' | 'manual';
+
+const KUNCI_MODE_POSISI = 'koreksi-ljk:mode-posisi-scan';
+
+function muatModePosisiAwal(): ModePosisiScan {
+  try {
+    const tersimpan = window.localStorage.getItem(KUNCI_MODE_POSISI);
+    if (
+      tersimpan === 'langsung' ||
+      tersimpan === 'otomatis' ||
+      tersimpan === 'manual'
+    ) {
+      return tersimpan;
+    }
+  } catch {
+    // Abaikan jika localStorage tidak tersedia
+  }
+  return 'langsung';
+}
+
+function buatSudutPenuhFoto(lebar: number, tinggi: number): EmpatSudut {
+  const maksX = Math.max(1, lebar - 1);
+  const maksY = Math.max(1, tinggi - 1);
+  return {
+    kiriAtas: { x: 0, y: 0 },
+    kananAtas: { x: maksX, y: 0 },
+    kananBawah: { x: maksX, y: maksY },
+    kiriBawah: { x: 0, y: maksY },
+  };
+}
 
 export interface HasilSiapTampil {
   hasilBaca: HasilBacaLJK;
@@ -26,6 +70,8 @@ export interface HasilSiapTampil {
 
 interface ScanPageProps {
   ujian: Ujian;
+  sesiAktif: SesiScan | null;
+  onPilihSesi: (sesi: SesiScan | null) => void;
   pesanBanner?: string | null;
   onTutupBanner?: () => void;
   onHasilSiap: (data: HasilSiapTampil) => void;
@@ -33,6 +79,8 @@ interface ScanPageProps {
 
 export function ScanPage({
   ujian,
+  sesiAktif,
+  onPilihSesi,
   pesanBanner,
   onTutupBanner,
   onHasilSiap,
@@ -40,21 +88,114 @@ export function ScanPage({
   const pengaturan =
     useLiveQuery(() => ambilPengaturan(), []) ?? PENGATURAN_AWAL;
 
-  const jumlahTerkoreksi =
+  const daftarSesi =
+    useLiveQuery(() => ambilSesiUjian(ujian.id), [ujian.id]) ?? [];
+
+  const jumlahTerkoreksiTotal =
     useLiveQuery(
       () => db.hasilScans.where('idUjian').equals(ujian.id).count(),
       [ujian.id],
     ) ?? 0;
 
+  const jumlahTerkoreksiSesi =
+    sesiAktif
+      ? (daftarSesi.find((s) => s.sesi.id === sesiAktif.id)?.jumlahScan ?? 0)
+      : jumlahTerkoreksiTotal;
+
+  const [namaKelasBaru, setNamaKelasBaru] = useState(ujian.kelas || '');
+  const [galatSesi, setGalatSesi] = useState<string | null>(null);
+  const [sedangBuatSesi, setSedangBuatSesi] = useState(false);
+
+  const handleMulaiSesiKelas = async (e: FormEvent) => {
+    e.preventDefault();
+    const bersih = namaKelasBaru.trim();
+    if (!bersih) {
+      setGalatSesi('Isi nama kelas terlebih dahulu (misalnya IX-A).');
+      return;
+    }
+    setSedangBuatSesi(true);
+    setGalatSesi(null);
+    try {
+      const sesi = await buatAtauAmbilSesiKelas(ujian.id, bersih);
+      setNamaKelasBaru('');
+      onPilihSesi(sesi);
+    } catch (err) {
+      setGalatSesi(
+        err instanceof Error ? err.message : 'Gagal membuat sesi kelas.',
+      );
+    } finally {
+      setSedangBuatSesi(false);
+    }
+  };
+
+  const [modePosisi, setModePosisi] = useState<ModePosisiScan>(muatModePosisiAwal);
   const [fotoDipilih, setFotoDipilih] = useState<{
     rgba: GambarMentahRgba;
     previewUrl: string;
+    sudut: EmpatSudut;
+    dariSimulasi?: boolean;
   } | null>(null);
   const [sedangMembaca, setSedangMembaca] = useState(false);
   const [galatBaca, setGalatBaca] = useState<string | null>(null);
 
   const inputKameraRef = useRef<HTMLInputElement>(null);
   const inputGaleriRef = useRef<HTMLInputElement>(null);
+
+  const simpanModePosisi = (modeBaru: ModePosisiScan) => {
+    setModePosisi(modeBaru);
+    try {
+      window.localStorage.setItem(KUNCI_MODE_POSISI, modeBaru);
+    } catch {
+      // Abaikan
+    }
+  };
+
+  const siapkanPratinjauFoto = async (
+    rgba: GambarMentahRgba,
+    dariSimulasi = false,
+  ) => {
+    const previewUrl = ubahRgbaKeDataUrl(rgba, 0.82);
+    let sudutAwal = buatSudutPenuhFoto(rgba.lebar, rgba.tinggi);
+
+    if (modePosisi === 'manual' || dariSimulasi) {
+      try {
+        const det = await deteksiKertasDiWorker(rgba, {
+          jenisPenanda: ujian.salinanTemplate.jenisPenanda,
+          sertakanGambarLurus: false,
+        });
+        if (det.berhasil && det.sudut) {
+          sudutAwal = det.sudut;
+        }
+      } catch {
+        // Pakai sudut penuh jika deteksi awal gagal
+      }
+    }
+
+    setFotoDipilih({ rgba, previewUrl, sudut: sudutAwal, dariSimulasi });
+  };
+
+  const handleUbahModePosisi = async (modeBaru: ModePosisiScan) => {
+    simpanModePosisi(modeBaru);
+    if (modeBaru === 'manual' && fotoDipilih) {
+      try {
+        const det = await deteksiKertasDiWorker(fotoDipilih.rgba, {
+          jenisPenanda: ujian.salinanTemplate.jenisPenanda,
+          sertakanGambarLurus: false,
+        });
+        if (det.berhasil && det.sudut) {
+          setFotoDipilih((prev) =>
+            prev ? { ...prev, sudut: det.sudut!, dariSimulasi: false } : null,
+          );
+        }
+      } catch {
+        // Biarkan sudut yang ada
+      }
+    } else if (fotoDipilih) {
+      setFotoDipilih((prev) =>
+        prev ? { ...prev, dariSimulasi: false } : null,
+      );
+    }
+  };
 
   const handlePilihFile = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -65,8 +206,7 @@ export function ScanPage({
     setSedangMembaca(true);
     try {
       const rgba = await ubahFileGambarKeRgba(file, 1600);
-      const previewUrl = ubahRgbaKeDataUrl(rgba, 0.82);
-      setFotoDipilih({ rgba, previewUrl });
+      await siapkanPratinjauFoto(rgba, false);
     } catch (err) {
       setGalatBaca(
         err instanceof Error
@@ -110,7 +250,7 @@ export function ScanPage({
         'EKA PUTRI',
       ];
       const namaSimulasi = tpl.blokNama
-        ? contohDaftarNama[jumlahTerkoreksi % contohDaftarNama.length].slice(
+        ? contohDaftarNama[jumlahTerkoreksiTotal % contohDaftarNama.length].slice(
             0,
             tpl.blokNama.jumlahKolom,
           )
@@ -119,7 +259,7 @@ export function ScanPage({
       const idDigit =
         !tpl.blokNama && tpl.blokIdentitas && tpl.blokIdentitas.length > 0
           ? Array.from({ length: tpl.blokIdentitas.length }, (_, i) =>
-              String((jumlahTerkoreksi + i + 1) % 10),
+              String((jumlahTerkoreksiTotal + i + 1) % 10),
             ).join('')
           : undefined;
 
@@ -134,8 +274,8 @@ export function ScanPage({
         tanpaPenandaSudut: tpl.jenisPenanda === 'tepi-kertas',
       });
 
-      const previewUrl = ubahRgbaKeDataUrl(rgba, 0.82);
-      setFotoDipilih({ rgba, previewUrl });
+      simpanModePosisi('otomatis');
+      await siapkanPratinjauFoto(rgba, true);
     } catch (err) {
       setGalatBaca(
         err instanceof Error
@@ -153,10 +293,17 @@ export function ScanPage({
     setGalatBaca(null);
 
     try {
+      const modeEfektif: ModePosisiScan = fotoDipilih.dariSimulasi
+        ? 'otomatis'
+        : modePosisi;
       const hasilBaca = await bacaLjkDiWorker(fotoDipilih.rgba, {
         template: ujian.salinanTemplate,
         pengaturan,
         kunciJawaban: ujian.kunciJawaban,
+        ...(modeEfektif === 'langsung' ? { tanpaKoreksiSudut: true } : {}),
+        ...(modeEfektif === 'manual'
+          ? { sudutManual: fotoDipilih.sudut }
+          : {}),
         sertakanGambarLurus: true,
       });
 
@@ -206,18 +353,145 @@ export function ScanPage({
         </div>
       ) : null}
 
-      {/* Info Ujian Aktif */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs flex items-center justify-between gap-3">
-        <div className="min-w-0 flex-1">
-          <h2 className="text-base font-bold text-slate-900">{ujian.nama}</h2>
-          <p className="text-xs text-slate-700">
-            Kelas {ujian.kelas} &middot; {ujian.kunciJawaban.length} soal
-          </p>
+      {/* Info Ujian & Sesi Kelas Lokal */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <h2 className="text-base font-bold text-slate-900">{ujian.nama}</h2>
+            <p className="text-xs text-slate-700">
+              {ujian.kunciJawaban.length} soal &middot; Total {jumlahTerkoreksiTotal}{' '}
+              LJK tersimpan lokal
+            </p>
+          </div>
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-slate-100 px-2.5 py-1.5 text-xs font-bold text-slate-700">
+            <HardDrive className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Hanya Lokal</span>
+          </span>
         </div>
-        <span className="shrink-0 rounded-xl bg-blue-50 px-3 py-1.5 text-sm font-bold text-blue-900">
-          {jumlahTerkoreksi} LJK
-        </span>
+
+        {sesiAktif ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <FolderKanban
+                className="h-5 w-5 shrink-0 text-blue-900"
+                aria-hidden="true"
+              />
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-blue-950">
+                  Sesi Aktif: Kelas {sesiAktif.namaKelas}
+                </p>
+                <p className="text-xs text-blue-900">
+                  {jumlahTerkoreksiSesi} LJK di sesi ini &middot; Foto tidak masuk
+                  server
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={sedangMembaca}
+              onClick={() => {
+                setFotoDipilih(null);
+                setGalatBaca(null);
+                setNamaKelasBaru('');
+                onPilihSesi(null);
+              }}
+              className="inline-flex min-h-12 shrink-0 items-center justify-center rounded-xl border border-blue-300 bg-white px-3 py-2 text-xs font-bold text-blue-950 hover:bg-blue-100 disabled:opacity-50"
+            >
+              Ganti Kelas
+            </button>
+          </div>
+        ) : null}
       </section>
+
+      {/* Pemilih / Pembuat Sesi Scan Per Kelas (Lokal) */}
+      {!sesiAktif ? (
+        <section className="rounded-2xl border border-blue-200 bg-white p-5 shadow-xs space-y-4">
+          <div className="flex items-start gap-3">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-900">
+              <FolderKanban className="h-6 w-6" aria-hidden="true" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <h3 className="text-base font-bold text-slate-900">
+                Pilih atau Buat Sesi Kelas (Lokal)
+              </h3>
+              <p className="mt-1 text-sm text-slate-700">
+                Pisahkan hasil scan per kelas supaya rekap rapi. Semua hasil scan
+                dan foto hanya disimpan di perangkat ini (tidak masuk ke database
+                online).
+              </p>
+            </div>
+          </div>
+
+          {daftarSesi.length > 0 ? (
+            <div className="space-y-2">
+              <p className="text-xs font-bold uppercase tracking-wide text-slate-600">
+                Lanjutkan Sesi Kelas yang Ada
+              </p>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {daftarSesi.map(({ sesi, jumlahScan }) => (
+                  <button
+                    key={sesi.id}
+                    type="button"
+                    onClick={() => onPilihSesi(sesi)}
+                    className="flex min-h-14 items-center justify-between gap-2 rounded-xl border-2 border-slate-200 bg-slate-50 px-4 py-3 text-left transition-colors hover:border-blue-900 hover:bg-blue-50"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-slate-900">
+                        Kelas {sesi.namaKelas}
+                      </p>
+                      <p className="text-xs text-slate-600">
+                        Ketuk untuk lanjut scan
+                      </p>
+                    </div>
+                    <span className="shrink-0 rounded-lg bg-blue-100 px-2.5 py-1 text-xs font-bold text-blue-950">
+                      {jumlahScan} LJK
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          <form
+            onSubmit={handleMulaiSesiKelas}
+            noValidate
+            className="space-y-2.5 border-t border-slate-200 pt-3.5"
+          >
+            <label
+              htmlFor="nama-kelas-sesi"
+              className="block text-sm font-bold text-slate-900"
+            >
+              Buat / Mulai Sesi Kelas Baru
+            </label>
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <input
+                id="nama-kelas-sesi"
+                type="text"
+                value={namaKelasBaru}
+                onChange={(e) => {
+                  setNamaKelasBaru(e.target.value);
+                  if (galatSesi) setGalatSesi(null);
+                }}
+                placeholder="Contoh: IX-A, IX-B, X-IPA-1"
+                className="min-h-12 flex-1 rounded-xl border-2 border-slate-300 bg-white px-3.5 text-base font-medium text-slate-900"
+              />
+              <button
+                type="submit"
+                disabled={sedangBuatSesi}
+                className="inline-flex min-h-12 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-blue-900 px-4 py-3 text-sm font-bold text-white hover:bg-blue-800 active:bg-blue-950 disabled:opacity-50"
+              >
+                <Plus className="h-5 w-5 shrink-0" aria-hidden="true" />
+                <span>Mulai Sesi</span>
+              </button>
+            </div>
+            {galatSesi ? (
+              <p role="alert" className="text-xs font-semibold text-red-700">
+                {galatSesi}
+              </p>
+            ) : null}
+          </form>
+        </section>
+      ) : null}
 
       {/* Indikator Sedang Membaca */}
       {sedangMembaca ? (
@@ -263,7 +537,7 @@ export function ScanPage({
       ) : null}
 
       {/* Tahap Konfirmasi Foto */}
-      {fotoDipilih && !sedangMembaca ? (
+      {sesiAktif && fotoDipilih && !sedangMembaca ? (
         <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-4">
           <div>
             <h3 className="text-base font-bold text-slate-900">
@@ -275,11 +549,68 @@ export function ScanPage({
             </p>
           </div>
 
-          <img
-            src={fotoDipilih.previewUrl}
-            alt="Pratinjau foto LJK siswa untuk dikonfirmasi"
-            className="block max-h-[55dvh] w-full rounded-xl border border-slate-300 bg-slate-900 object-contain"
-          />
+          {/* Pilihan mode koreksi posisi kertas */}
+          <div className="space-y-1.5">
+            <p className="text-xs font-bold text-slate-800">
+              Cara menyesuaikan posisi kertas:
+            </p>
+            <div
+              className="grid grid-cols-3 gap-1.5"
+              role="group"
+              aria-label="Pilih cara penyesuaian posisi foto"
+            >
+              {(
+                [
+                  { id: 'langsung', label: 'Sudah Lurus (Utuh)' },
+                  { id: 'otomatis', label: 'Cari Otomatis' },
+                  { id: 'manual', label: 'Atur 4 Sudut' },
+                ] as const
+              ).map((opsi) => (
+                <button
+                  key={opsi.id}
+                  type="button"
+                  aria-pressed={modePosisi === opsi.id}
+                  onClick={() => {
+                    void handleUbahModePosisi(opsi.id);
+                  }}
+                  className={`min-h-12 rounded-xl border-2 px-2 py-2 text-xs font-bold transition-colors ${
+                    modePosisi === opsi.id
+                      ? 'border-blue-900 bg-blue-900 text-white'
+                      : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
+                  }`}
+                >
+                  {opsi.label}
+                </button>
+              ))}
+            </div>
+            <p className="text-xs text-slate-600">
+              {modePosisi === 'langsung'
+                ? 'Foto dibaca utuh tanpa pemotongan sudut otomatis — cocok bila foto sudah lurus/pas bingkai.'
+                : modePosisi === 'manual'
+                  ? 'Geser 4 titik biru tepat ke pojok kertas atau penanda sudut sebelum dibaca.'
+                  : 'Aplikasi mencari 4 pojok kertas secara otomatis (cocok jika kertas difoto di atas meja gelap).'}
+            </p>
+          </div>
+
+          {modePosisi === 'manual' ? (
+            <CornerAdjuster
+              fotoUrl={fotoDipilih.previewUrl}
+              lebarGambar={fotoDipilih.rgba.lebar}
+              tinggiGambar={fotoDipilih.rgba.tinggi}
+              sudut={fotoDipilih.sudut}
+              onChange={(sudutBaru) =>
+                setFotoDipilih((prev) =>
+                  prev ? { ...prev, sudut: sudutBaru, dariSimulasi: false } : null,
+                )
+              }
+            />
+          ) : (
+            <img
+              src={fotoDipilih.previewUrl}
+              alt="Pratinjau foto LJK siswa untuk dikonfirmasi"
+              className="block max-h-[55dvh] w-full rounded-xl border border-slate-300 bg-slate-900 object-contain"
+            />
+          )}
 
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             <button
@@ -309,7 +640,7 @@ export function ScanPage({
       ) : null}
 
       {/* Tahap Ambil Foto / Unggah dari Galeri */}
-      {!fotoDipilih && !sedangMembaca ? (
+      {sesiAktif && !fotoDipilih && !sedangMembaca ? (
         <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
           <div className="rounded-xl border border-blue-200 bg-blue-50 p-4 text-sm text-blue-950 space-y-1.5">
             <p className="font-bold">Panduan memotret LJK:</p>

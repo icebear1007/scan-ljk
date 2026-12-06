@@ -1,4 +1,8 @@
 import type { BlokJawaban, TemplateLJK } from '../types/ljk.ts';
+import {
+  dorongHapusTemplateKeCloudLatar,
+  dorongTemplateKeCloudLatar,
+} from './cloudSync.ts';
 import { buatId, db, type KoreksiLJKDatabase } from './database.ts';
 
 export type InputSimpanTemplate = Omit<
@@ -114,6 +118,9 @@ export async function simpanTemplateBaru(
     tanggalDiubah: sekarang,
   };
   await database.templates.put(template);
+  if (database === db) {
+    dorongTemplateKeCloudLatar(template);
+  }
   return template;
 }
 
@@ -123,17 +130,18 @@ export async function perbaruiTemplate(
   database: KoreksiLJKDatabase = db,
 ): Promise<TemplateLJK> {
   const lama = await database.templates.get(id);
-  if (!lama) {
-    throw new Error('Template yang ingin diubah tidak ditemukan.');
-  }
+  const sekarang = new Date().toISOString();
   const terbaru: TemplateLJK = {
     ...perubahan,
-    id: lama.id,
+    id: lama?.id ?? id,
     nama: perubahan.nama.trim(),
-    tanggalDibuat: lama.tanggalDibuat,
-    tanggalDiubah: new Date().toISOString(),
+    tanggalDibuat: lama?.tanggalDibuat ?? sekarang,
+    tanggalDiubah: sekarang,
   };
   await database.templates.put(terbaru);
+  if (database === db) {
+    dorongTemplateKeCloudLatar(terbaru);
+  }
   return terbaru;
 }
 
@@ -185,6 +193,9 @@ export async function duplikatTemplate(
   };
 
   await database.templates.put(salinan);
+  if (database === db) {
+    dorongTemplateKeCloudLatar(salinan);
+  }
   return salinan;
 }
 
@@ -193,4 +204,7 @@ export async function hapusTemplate(
   database: KoreksiLJKDatabase = db,
 ): Promise<void> {
   await database.templates.delete(id);
+  if (database === db) {
+    dorongHapusTemplateKeCloudLatar(id);
+  }
 }

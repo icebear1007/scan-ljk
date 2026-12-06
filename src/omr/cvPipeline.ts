@@ -74,6 +74,52 @@ function ekstrakRgbaDariMat(mat: Mat): GambarMentahRgba {
   };
 }
 
+function buatSudutPenuh(lebar: number, tinggi: number): EmpatSudut {
+  const maksX = Math.max(1, lebar - 1);
+  const maksY = Math.max(1, tinggi - 1);
+  return {
+    kiriAtas: { x: 0, y: 0 },
+    kananAtas: { x: maksX, y: 0 },
+    kananBawah: { x: maksX, y: maksY },
+    kiriBawah: { x: 0, y: maksY },
+  };
+}
+
+/**
+ * Mengecek apakah foto sudah terpotong pas ke kertas putih (tanpa latar meja gelap di pinggir).
+ * Mengembalikan true jika keempat sisi pinggir gambar terang (kertas putih) dan kontras isi cukup.
+ */
+function apakahFotoSudahPenuhKertas(
+  grayData: Uint8Array,
+  lebar: number,
+  tinggi: number,
+  kontrasStdDev: number,
+): boolean {
+  if (kontrasStdDev < 18 || lebar < 100 || tinggi < 100) return false;
+  const tebal = Math.max(4, Math.round(Math.min(lebar, tinggi) * 0.015));
+
+  const rataTepi = (x0: number, y0: number, x1: number, y1: number): number => {
+    let total = 0;
+    let jumlah = 0;
+    for (let y = y0; y < y1; y += 2) {
+      const baris = y * lebar;
+      for (let x = x0; x < x1; x += 2) {
+        total += grayData[baris + x];
+        jumlah++;
+      }
+    }
+    return jumlah > 0 ? total / jumlah : 0;
+  };
+
+  const atas = rataTepi(0, 0, lebar, tebal);
+  const bawah = rataTepi(0, tinggi - tebal, lebar, tinggi);
+  const kiri = rataTepi(0, 0, tebal, tinggi);
+  const kanan = rataTepi(lebar - tebal, 0, lebar, tinggi);
+
+  // Semua 4 sisi pinggir terang seperti kertas putih (bukan meja gelap)
+  return atas >= 165 && bawah >= 165 && kiri >= 165 && kanan >= 165;
+}
+
 function skalaSudut(sudut: EmpatSudut, faktor: number): EmpatSudut {
   return {
     kiriAtas: { x: sudut.kiriAtas.x * faktor, y: sudut.kiriAtas.y * faktor },
@@ -303,16 +349,23 @@ function deteksiPenandaSudut(
 
   if (kandidat.length < 4) return null;
 
-  // Bagi ke 4 kuadran gambar; pilih kandidat terbaik di tiap kuadran yang ukurannya seragam
-  const tengahX = lebar / 2;
-  const tengahY = tinggi / 2;
+  // Bagi ke 4 zona sudut pinggir gambar (abaikan bulatan/isi di area tengah kertas)
+  const batasKiri = lebar * 0.38;
+  const batasKanan = lebar * 0.62;
+  const batasAtas = tinggi * 0.38;
+  const batasBawah = tinggi * 0.62;
   const kuadran: KandidatPenanda[][] = [[], [], [], []];
 
   for (const k of kandidat) {
-    const kanan = k.pusat.x >= tengahX ? 1 : 0;
-    const bawah = k.pusat.y >= tengahY ? 1 : 0;
-    const idx = bawah * 2 + kanan; // 0: KA, 1: KnA, 2: KB, 3: KnB
-    kuadran[idx].push(k);
+    if (k.pusat.x <= batasKiri && k.pusat.y <= batasAtas) {
+      kuadran[0].push(k); // KA
+    } else if (k.pusat.x >= batasKanan && k.pusat.y <= batasAtas) {
+      kuadran[1].push(k); // KnA
+    } else if (k.pusat.x <= batasKiri && k.pusat.y >= batasBawah) {
+      kuadran[2].push(k); // KB
+    } else if (k.pusat.x >= batasKanan && k.pusat.y >= batasBawah) {
+      kuadran[3].push(k); // KnB
+    }
   }
 
   if (kuadran.some((q) => q.length === 0)) return null;
@@ -361,7 +414,7 @@ function deteksiPenandaSudut(
           };
 
           const evalGeo = evaluasiGeometriSegiEmpat(sudut, lebar, tinggi);
-          if (!evalGeo.sah) continue;
+          if (!evalGeo.sah || evalGeo.rasioArea < 0.32) continue;
 
           const rataSolid =
             (ka.rasioIsi + kna.rasioIsi + kb.rasioIsi + knb.rasioIsi) / 4;
@@ -406,8 +459,8 @@ function cariSegiEmpatTerbesarDariBiner(
 
   const kandidatKontur: Array<{ index: number; area: number }> = [];
   const luasGambar = lebar * tinggi;
-  const luasMin = luasGambar * 0.15;
-  const luasMaks = luasGambar * 0.98;
+  const luasMin = luasGambar * 0.25;
+  const luasMaks = luasGambar * 0.995;
 
   for (let i = 0; i < contours.size(); i++) {
     const cnt = contours.get(i);
@@ -780,34 +833,55 @@ export function deteksiDanLuruskanKertas(
     const grayKerja = pool.catat(new cv.Mat());
     cv.cvtColor(rgbaKerja, grayKerja, cv.COLOR_RGBA2GRAY);
 
-    const { peringatan } = cekKualitasPencahayaan(cv, grayKerja, pool);
+    const { peringatan, kontrasStdDev } = cekKualitasPencahayaan(
+      cv,
+      grayKerja,
+      pool,
+    );
 
     const clahe = pool.catat(new cv.CLAHE(2.5, new cv.Size(8, 8)));
     const claheKerja = pool.catat(new cv.Mat());
     clahe.apply(grayKerja, claheKerja);
 
-    // Langkah 3: temukan 4 sudut kertas
+    // Langkah 3: temukan 4 sudut kertas (atau pakai utuh jika tanpa koreksi sudut)
     let metode: MetodeDeteksiKertas = 'gagal';
     let sudutKerja: EmpatSudut | null = null;
+    const fotoPenuhKertas = apakahFotoSudahPenuhKertas(
+      grayKerja.data as Uint8Array,
+      rgbaKerja.cols,
+      rgbaKerja.rows,
+      kontrasStdDev,
+    );
 
-    if (opsi.sudutManual) {
+    if (opsi.tanpaKoreksiSudut) {
+      sudutKerja = buatSudutPenuh(rgbaKerja.cols, rgbaKerja.rows);
+      metode = 'langsung';
+    } else if (opsi.sudutManual) {
       sudutKerja = skalaSudut(opsi.sudutManual, skalaKeKerja);
       metode = 'manual';
     } else if (opsi.jenisPenanda === 'penanda-sudut') {
       sudutKerja = deteksiPenandaSudut(cv, claheKerja, pool);
       if (sudutKerja) {
         metode = 'penanda-sudut';
+      } else if (fotoPenuhKertas) {
+        sudutKerja = buatSudutPenuh(rgbaKerja.cols, rgbaKerja.rows);
+        metode = 'langsung';
       } else {
         sudutKerja = deteksiTepiKertas(cv, grayKerja, claheKerja, pool);
         if (sudutKerja) metode = 'tepi-kertas';
       }
     } else {
-      sudutKerja = deteksiTepiKertas(cv, grayKerja, claheKerja, pool);
-      if (sudutKerja) {
-        metode = 'tepi-kertas';
+      if (fotoPenuhKertas) {
+        sudutKerja = buatSudutPenuh(rgbaKerja.cols, rgbaKerja.rows);
+        metode = 'langsung';
       } else {
-        sudutKerja = deteksiPenandaSudut(cv, claheKerja, pool);
-        if (sudutKerja) metode = 'penanda-sudut';
+        sudutKerja = deteksiTepiKertas(cv, grayKerja, claheKerja, pool);
+        if (sudutKerja) {
+          metode = 'tepi-kertas';
+        } else {
+          sudutKerja = deteksiPenandaSudut(cv, claheKerja, pool);
+          if (sudutKerja) metode = 'penanda-sudut';
+        }
       }
     }
 
@@ -849,14 +923,27 @@ export function deteksiDanLuruskanKertas(
     let gambarLurus: GambarMentahRgba | undefined;
 
     if (opsi.sertakanGambarLurus !== false) {
-      const lurusRgba = luruskanPerspektif(
-        cv,
-        rgbaKerja,
-        sudutKerja,
-        ukuranTujuan.lebar,
-        ukuranTujuan.tinggi,
-        pool,
-      );
+      let lurusRgba: Mat;
+      if (metode === 'langsung') {
+        lurusRgba = pool.catat(new cv.Mat());
+        cv.resize(
+          rgbaKerja,
+          lurusRgba,
+          new cv.Size(ukuranTujuan.lebar, ukuranTujuan.tinggi),
+          0,
+          0,
+          cv.INTER_AREA,
+        );
+      } else {
+        lurusRgba = luruskanPerspektif(
+          cv,
+          rgbaKerja,
+          sudutKerja,
+          ukuranTujuan.lebar,
+          ukuranTujuan.tinggi,
+          pool,
+        );
+      }
       const lurusGrayDeteksi = pool.catat(new cv.Mat());
       cv.cvtColor(lurusRgba, lurusGrayDeteksi, cv.COLOR_RGBA2GRAY);
       const cekBayangan = cekBayanganTidakMerata(
@@ -930,28 +1017,45 @@ export function bacaLjkDenganOpenCv(
     const claheKerja = pool.catat(new cv.Mat());
     claheAwal.apply(grayKerja, claheKerja);
 
-    // 3. Temukan 4 sudut kertas / penanda sudut
+    // 3. Temukan 4 sudut kertas / penanda sudut (atau pakai utuh jika tanpa koreksi sudut)
     let metodeDeteksi: MetodeDeteksiKertas = 'gagal';
     let sudutKerja: EmpatSudut | null = null;
+    const fotoPenuhKertas = apakahFotoSudahPenuhKertas(
+      grayKerja.data as Uint8Array,
+      rgbaKerja.cols,
+      rgbaKerja.rows,
+      kualitasCahaya.kontrasStdDev,
+    );
 
-    if (sudutManual) {
+    if (opsi.tanpaKoreksiSudut) {
+      sudutKerja = buatSudutPenuh(rgbaKerja.cols, rgbaKerja.rows);
+      metodeDeteksi = 'langsung';
+    } else if (sudutManual) {
       sudutKerja = skalaSudut(sudutManual, skalaKeKerja);
       metodeDeteksi = 'manual';
     } else if (template.jenisPenanda === 'penanda-sudut') {
       sudutKerja = deteksiPenandaSudut(cv, claheKerja, pool);
       if (sudutKerja) {
         metodeDeteksi = 'penanda-sudut';
+      } else if (fotoPenuhKertas) {
+        sudutKerja = buatSudutPenuh(rgbaKerja.cols, rgbaKerja.rows);
+        metodeDeteksi = 'langsung';
       } else {
         sudutKerja = deteksiTepiKertas(cv, grayKerja, claheKerja, pool);
         if (sudutKerja) metodeDeteksi = 'tepi-kertas';
       }
     } else {
-      sudutKerja = deteksiTepiKertas(cv, grayKerja, claheKerja, pool);
-      if (sudutKerja) {
-        metodeDeteksi = 'tepi-kertas';
+      if (fotoPenuhKertas) {
+        sudutKerja = buatSudutPenuh(rgbaKerja.cols, rgbaKerja.rows);
+        metodeDeteksi = 'langsung';
       } else {
-        sudutKerja = deteksiPenandaSudut(cv, claheKerja, pool);
-        if (sudutKerja) metodeDeteksi = 'penanda-sudut';
+        sudutKerja = deteksiTepiKertas(cv, grayKerja, claheKerja, pool);
+        if (sudutKerja) {
+          metodeDeteksi = 'tepi-kertas';
+        } else {
+          sudutKerja = deteksiPenandaSudut(cv, claheKerja, pool);
+          if (sudutKerja) metodeDeteksi = 'penanda-sudut';
+        }
       }
     }
 
@@ -1016,18 +1120,31 @@ export function bacaLjkDenganOpenCv(
       });
     }
 
-    // 4. Luruskan perspektif ke ukuran standar template
+    // 4. Luruskan perspektif ke ukuran standar template (atau resize langsung jika sudah lurus)
     const lebarStd = template.ukuranStandar.lebar;
     const tinggiStd = template.ukuranStandar.tinggi;
 
-    const lurusRgba = luruskanPerspektif(
-      cv,
-      rgbaKerja,
-      sudutKerja,
-      lebarStd,
-      tinggiStd,
-      pool,
-    );
+    let lurusRgba: Mat;
+    if (metodeDeteksi === 'langsung') {
+      lurusRgba = pool.catat(new cv.Mat());
+      cv.resize(
+        rgbaKerja,
+        lurusRgba,
+        new cv.Size(lebarStd, tinggiStd),
+        0,
+        0,
+        cv.INTER_AREA,
+      );
+    } else {
+      lurusRgba = luruskanPerspektif(
+        cv,
+        rgbaKerja,
+        sudutKerja,
+        lebarStd,
+        tinggiStd,
+        pool,
+      );
+    }
     const lurusGray = pool.catat(new cv.Mat());
     cv.cvtColor(lurusRgba, lurusGray, cv.COLOR_RGBA2GRAY);
 

@@ -3,9 +3,12 @@ import {
   AlertTriangle,
   Calculator,
   CheckCircle2,
+  Cloud,
+  CloudOff,
   Download,
   HardDrive,
   Image,
+  RefreshCw,
   RotateCcw,
   ScanLine,
   ShieldCheck,
@@ -15,7 +18,7 @@ import {
   Upload,
   WifiOff,
 } from 'lucide-react';
-import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import {
   bacaDanValidasiCadangan,
@@ -25,12 +28,20 @@ import {
   type RingkasanCadangan,
 } from '../db/backup.ts';
 import {
+  ambilKonfigurasiSupabase,
+  hapusKonfigurasiSupabase,
+  simpanKonfigurasiSupabase,
+  sumberKonfigurasiSupabase,
+  ujiKoneksiSupabase,
+} from '../db/cloudSync.ts';
+import {
   ambilPengaturan,
   db,
   hapusSemuaData,
   resetPengaturanKeAwal,
   simpanPengaturan,
 } from '../db/database.ts';
+import type { StatusCloudSync } from '../hooks/useCloudSync.ts';
 import { PENGATURAN_AWAL, type SkalaNilai } from '../types/ljk.ts';
 import {
   formatUkuranByte,
@@ -47,6 +58,8 @@ interface PengaturanPageProps {
   onRefreshRuang: () => Promise<void>;
   onInstall: () => void;
   onOpenUjiMesin: () => void;
+  cloudSync: StatusCloudSync;
+  onDataDipulihkan?: () => void;
 }
 
 interface PesanStatus {
@@ -81,6 +94,8 @@ export function PengaturanPage({
   onRefreshRuang,
   onInstall,
   onOpenUjiMesin,
+  cloudSync,
+  onDataDipulihkan,
 }: PengaturanPageProps) {
   const pengaturan =
     useLiveQuery(() => ambilPengaturan(), []) ?? PENGATURAN_AWAL;
@@ -96,6 +111,16 @@ export function PengaturanPage({
 
   const [pesan, setPesan] = useState<PesanStatus | null>(null);
   const [sedangProses, setSedangProses] = useState(false);
+
+  // State konfigurasi Database Online (Supabase)
+  const configAwalSupabase = ambilKonfigurasiSupabase();
+  const [supabaseUrl, setSupabaseUrl] = useState(configAwalSupabase?.url ?? '');
+  const [supabaseAnonKey, setSupabaseAnonKey] = useState(
+    configAwalSupabase?.anonKey ?? '',
+  );
+  const [sedangSimpanCloud, setSedangSimpanCloud] = useState(false);
+  const [pesanCloud, setPesanCloud] = useState<PesanStatus | null>(null);
+  const sumberConfig = sumberKonfigurasiSupabase();
 
   // State modal pemulihan data
   const [calonPulih, setCalonPulih] = useState<{
@@ -200,6 +225,7 @@ export function PengaturanPage({
             ? err.message
             : 'File cadangan tidak dapat dibaca.',
       });
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   };
 
@@ -210,6 +236,7 @@ export function PengaturanPage({
     setSedangProses(true);
     try {
       const hasil = await pulihkanDariCadangan(dataUntukPulih.cadangan);
+      onDataDipulihkan?.();
       setPesan({
         jenis: 'sukses',
         teks: `Data berhasil dipulihkan: ${hasil.jumlahTemplate} template, ${hasil.jumlahUjian} ujian, dan ${hasil.jumlahHasilScan} hasil scan.`,
@@ -224,7 +251,61 @@ export function PengaturanPage({
       });
     } finally {
       setSedangProses(false);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     }
+  };
+
+  const handleSimpanDanUjiSupabase = async (e: FormEvent) => {
+    e.preventDefault();
+    setSedangSimpanCloud(true);
+    setPesanCloud(null);
+    try {
+      const config = simpanKonfigurasiSupabase({
+        url: supabaseUrl,
+        anonKey: supabaseAnonKey,
+      });
+      await ujiKoneksiSupabase(config);
+      cloudSync.segarkanKonfigurasi();
+      const hasil = await cloudSync.sinkronkanSekarang();
+      setPesanCloud({
+        jenis: 'sukses',
+        teks: hasil
+          ? `Terhubung ke Supabase! Sinkron selesai (tarik ${hasil.templateDitarik} template & ${hasil.ujianDitarik} ujian, kirim ${hasil.templateDikirim} template & ${hasil.ujianDikirim} ujian).`
+          : 'Terhubung ke Supabase! Template dan data ujian kini otomatis tersinkron.',
+      });
+    } catch (err) {
+      setPesanCloud({
+        jenis: 'galat',
+        teks:
+          err instanceof Error
+            ? err.message
+            : 'Gagal terhubung ke Supabase. Periksa URL dan Kunci API Anda.',
+      });
+    } finally {
+      setSedangSimpanCloud(false);
+    }
+  };
+
+  const handleSinkronSekarang = async () => {
+    setPesanCloud(null);
+    const hasil = await cloudSync.sinkronkanSekarang();
+    if (hasil) {
+      setPesanCloud({
+        jenis: 'sukses',
+        teks: `Sinkron selesai: tarik ${hasil.templateDitarik} template & ${hasil.ujianDitarik} ujian, kirim ${hasil.templateDikirim} template & ${hasil.ujianDikirim} ujian.`,
+      });
+    }
+  };
+
+  const handlePutuskanSupabase = () => {
+    hapusKonfigurasiSupabase();
+    setSupabaseUrl('');
+    setSupabaseAnonKey('');
+    cloudSync.segarkanKonfigurasi();
+    setPesanCloud({
+      jenis: 'sukses',
+      teks: 'Koneksi Supabase di perangkat ini dilepas. Data lokal tetap aman di perangkat.',
+    });
   };
 
   const handleHapusSemuaPermanen = async () => {
@@ -300,6 +381,182 @@ export function PengaturanPage({
           <ScanLine className="h-5 w-5 shrink-0" aria-hidden="true" />
           <span>Buka Uji Mesin Pembaca</span>
         </button>
+      </section>
+
+      {/* Database Online (Supabase) khusus Template & Ujian */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
+        <div className="flex items-start gap-3">
+          <div
+            className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ${
+              cloudSync.terkonfigurasi
+                ? 'bg-emerald-50 text-emerald-800'
+                : 'bg-blue-50 text-blue-900'
+            }`}
+          >
+            {cloudSync.terkonfigurasi ? (
+              <Cloud className="h-6 w-6" aria-hidden="true" />
+            ) : (
+              <CloudOff className="h-6 w-6" aria-hidden="true" />
+            )}
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-base font-bold text-slate-900">
+                Database Online (Supabase)
+              </h2>
+              <span
+                className={`rounded-lg px-2 py-0.5 text-xs font-bold ${
+                  cloudSync.terkonfigurasi
+                    ? 'bg-emerald-100 text-emerald-950'
+                    : 'bg-slate-100 text-slate-700'
+                }`}
+              >
+                {cloudSync.terkonfigurasi ? 'Terhubung' : 'Belum Diatur'}
+              </span>
+            </div>
+            <p className="mt-1 text-sm text-slate-700">
+              Menyimpan <strong>Template LJK</strong> (termasuk gambar contoh
+              ukuran kecil) dan <strong>Data Ujian &amp; Kunci</strong> secara
+              online tanpa login.{' '}
+              <strong>
+                Hasil scan per kelas &amp; foto LJK siswa tetap 100% lokal di HP
+              </strong>{' '}
+              agar database tidak bengkak.
+            </p>
+          </div>
+        </div>
+
+        {cloudSync.terkonfigurasi ? (
+          <div className="rounded-xl bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700 space-y-1">
+            <p>
+              <strong>Sinkronisasi terakhir:</strong>{' '}
+              {formatTanggalId(cloudSync.terakhirSinkron ?? undefined)}
+            </p>
+            <p>
+              <strong>Sumber pengaturan:</strong>{' '}
+              {sumberConfig === 'env'
+                ? 'Konfigurasi bawaan aplikasi (.env)'
+                : 'Pengaturan perangkat ini'}
+            </p>
+          </div>
+        ) : null}
+
+        {pesanCloud || cloudSync.galatSinkron ? (
+          <div
+            role={
+              pesanCloud?.jenis === 'galat' || cloudSync.galatSinkron
+                ? 'alert'
+                : 'status'
+            }
+            className={`rounded-xl border px-3.5 py-2.5 text-xs font-semibold ${
+              pesanCloud?.jenis === 'galat' || cloudSync.galatSinkron
+                ? 'border-red-300 bg-red-50 text-red-950'
+                : 'border-emerald-300 bg-emerald-50 text-emerald-950'
+            }`}
+          >
+            {pesanCloud?.teks ?? cloudSync.galatSinkron}
+          </div>
+        ) : null}
+
+        <form
+          onSubmit={(e) => {
+            void handleSimpanDanUjiSupabase(e);
+          }}
+          noValidate
+          className="space-y-3"
+        >
+          <div className="space-y-1">
+            <label
+              htmlFor="supabase-url"
+              className="block text-xs font-bold text-slate-900"
+            >
+              URL Proyek Supabase
+            </label>
+            <input
+              id="supabase-url"
+              type="url"
+              value={supabaseUrl}
+              onChange={(e) => setSupabaseUrl(e.target.value)}
+              placeholder="https://namaproyek.supabase.co"
+              autoComplete="off"
+              className="min-h-12 w-full rounded-xl border-2 border-slate-300 bg-white px-3.5 text-sm font-medium text-slate-900"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label
+              htmlFor="supabase-anon-key"
+              className="block text-xs font-bold text-slate-900"
+            >
+              Anon / Publishable Key Supabase
+            </label>
+            <input
+              id="supabase-anon-key"
+              type="password"
+              value={supabaseAnonKey}
+              onChange={(e) => setSupabaseAnonKey(e.target.value)}
+              placeholder="Tempel anon / publishable key dari Supabase"
+              autoComplete="off"
+              className="min-h-12 w-full rounded-xl border-2 border-slate-300 bg-white px-3.5 text-sm font-medium text-slate-900"
+            />
+          </div>
+
+          <div className="grid gap-2 sm:grid-cols-2">
+            <button
+              type="submit"
+              disabled={sedangSimpanCloud || isOffline}
+              className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-blue-900 px-4 py-2.5 text-sm font-bold text-white hover:bg-blue-800 active:bg-blue-950 disabled:opacity-50"
+            >
+              <Cloud className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>
+                {sedangSimpanCloud
+                  ? 'Menghubungkan...'
+                  : 'Simpan & Uji Koneksi'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              disabled={
+                !cloudSync.terkonfigurasi ||
+                cloudSync.sedangSinkron ||
+                isOffline
+              }
+              onClick={() => {
+                void handleSinkronSekarang();
+              }}
+              className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border-2 border-blue-900 bg-white px-4 py-2.5 text-sm font-bold text-blue-900 hover:bg-blue-50 disabled:opacity-45"
+            >
+              <RefreshCw
+                className={`h-4 w-4 shrink-0 ${
+                  cloudSync.sedangSinkron ? 'animate-spin' : ''
+                }`}
+                aria-hidden="true"
+              />
+              <span>
+                {cloudSync.sedangSinkron
+                  ? 'Menyinkronkan...'
+                  : 'Sinkronkan Sekarang'}
+              </span>
+            </button>
+          </div>
+
+          {sumberConfig === 'pengaturan' ? (
+            <button
+              type="button"
+              onClick={handlePutuskanSupabase}
+              className="inline-flex min-h-12 w-full items-center justify-center rounded-xl border border-slate-300 bg-slate-100 px-4 py-2.5 text-xs font-bold text-slate-800 hover:bg-slate-200"
+            >
+              Putuskan Koneksi Supabase di Perangkat Ini
+            </button>
+          ) : null}
+        </form>
+
+        <p className="text-xs text-slate-600">
+          Sebelum menghubungkan pertama kali, buat 2 tabel di Supabase SQL
+          Editor memakai file <code>supabase/schema.sql</code> yang tersedia di
+          folder proyek.
+        </p>
       </section>
 
       {/* Ringkasan Penyimpanan & Cadangan/Pulihkan */}
@@ -432,7 +689,7 @@ export function PengaturanPage({
           <input
             ref={inputFileRef}
             type="file"
-            accept=".json,application/json"
+            accept=".json,application/json,text/plain,*/*"
             onChange={(e) => {
               void handlePilihFilePulihkan(e);
             }}
@@ -799,9 +1056,10 @@ export function PengaturanPage({
           <div className="min-w-0 flex-1">
             <h2 className="text-base font-bold text-slate-900">Privasi Data</h2>
             <p className="mt-1 text-sm text-slate-700">
-              Semua data ujian, template, dan foto lembar jawaban disimpan
-              langsung di perangkat ini dan tidak pernah dikirim ke server mana
-              pun.
+              Foto dan hasil scan LJK siswa selalu disimpan 100% lokal di
+              perangkat ini per sesi kelas dan tidak pernah diunggah ke server.
+              Jika Database Online (Supabase) diaktifkan, hanya Template LJK dan
+              Data Ujian yang disinkronkan ke proyek Supabase milik Anda.
             </p>
           </div>
         </div>

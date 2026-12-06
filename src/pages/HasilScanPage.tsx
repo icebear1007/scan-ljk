@@ -23,12 +23,14 @@ import type { HasilBacaLJK, StatusBulatan } from '../omr/types.ts';
 import {
   PENGATURAN_AWAL,
   type HasilScan,
+  type SesiScan,
   type StatusJawaban,
   type Ujian,
 } from '../types/ljk.ts';
 
 interface HasilScanPageProps {
   ujian: Ujian;
+  sesiAktif?: SesiScan | null;
   /** Diisi saat baru selesai scan dari Layar 5 */
   hasilBacaBaru?: HasilBacaLJK | null;
   fotoLurusBlobBaru?: Blob;
@@ -58,6 +60,7 @@ function labelStatus(status: StatusJawaban): string {
 
 export function HasilScanPage({
   ujian,
+  sesiAktif,
   hasilBacaBaru,
   fotoLurusBlobBaru,
   hasilTersimpan,
@@ -130,7 +133,7 @@ export function HasilScanPage({
 
   const [identitasSiswa, setIdentitasSiswa] = useState(identitasOtomatis);
   const [kelasSiswa, setKelasSiswa] = useState(
-    hasilTersimpan?.kelas ?? ujian.kelas,
+    hasilTersimpan?.kelas ?? sesiAktif?.namaKelas ?? ujian.kelas,
   );
 
   const [nomorSorot, setNomorSorot] = useState<number | null>(null);
@@ -232,7 +235,8 @@ export function HasilScanPage({
     try {
       const payload = {
         idUjian: ujian.id,
-        kelas: kelasSiswa || ujian.kelas,
+        ...(sesiAktif ? { idSesi: sesiAktif.id } : {}),
+        kelas: kelasSiswa || sesiAktif?.namaKelas || ujian.kelas,
         identitasSiswa,
         jawabanTerbaca: jawabanTerbacaAwal,
         jawabanSetelahKoreksi,
@@ -298,8 +302,15 @@ export function HasilScanPage({
       return;
     }
 
-    // PRD Bagian 12: Cek apakah siswa yang sama di-scan dua kali
-    const duplikat = await cariDuplikatSiswa(ujian.id, identitasSiswa);
+    // PRD Bagian 12: Cek apakah siswa yang sama di-scan dua kali pada kelas/sesi yang sama
+    const kelasTarget = kelasSiswa || sesiAktif?.namaKelas || ujian.kelas;
+    const duplikat = await cariDuplikatSiswa(
+      ujian.id,
+      identitasSiswa,
+      undefined,
+      undefined,
+      kelasTarget,
+    );
     if (duplikat) {
       setDuplikatDitemukan({ dataLama: duplikat, aksiSetelah });
       return;

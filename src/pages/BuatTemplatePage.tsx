@@ -173,6 +173,14 @@ export function BuatTemplatePage({
   >('pertama');
 
   // Langkah 6: Uji template
+  const [modePosisiUji, setModePosisiUji] = useState<
+    'langsung' | 'otomatis' | 'manual'
+  >('langsung');
+  const [fotoUjiMentah, setFotoUjiMentah] = useState<{
+    rgba: GambarMentahRgba;
+    previewUrl: string;
+    sudut: EmpatSudut;
+  } | null>(null);
   const [hasilUji, setHasilUji] = useState<{
     hasil: HasilBacaLJK;
     fotoLurusUrl: string | null;
@@ -212,9 +220,14 @@ export function BuatTemplatePage({
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [langkah]);
 
-  // Sinkronkan jumlahPilihan pada draft blok jawaban jika diubah di langkah 1
+  // Sinkronkan jumlahPilihan pada draft dan blok jawaban yang sudah ada jika diubah di langkah 1
   useEffect(() => {
     setDraftJawaban((prev) => ({ ...prev, jumlahPilihan }));
+    setBlokJawaban((prev) =>
+      prev.some((b) => b.jumlahPilihan !== jumlahPilihan)
+        ? prev.map((b) => ({ ...b, jumlahPilihan }))
+        : prev,
+    );
   }, [jumlahPilihan]);
 
   const jumlahSoalAngka = Math.max(
@@ -333,9 +346,11 @@ export function BuatTemplatePage({
       if (hasilDeteksi.berhasil && hasilDeteksi.sudut) {
         setSudut(hasilDeteksi.sudut);
         setInfoDeteksiSudut(
-          hasilDeteksi.metode === 'penanda-sudut'
-            ? 'Keempat penanda sudut ditemukan otomatis. Silakan periksa atau geser jika kurang pas.'
-            : 'Keempat tepi kertas ditemukan otomatis. Silakan periksa atau geser jika kurang pas.',
+          hasilDeteksi.metode === 'langsung'
+            ? 'Foto tampak sudah lurus dan memenuhi bingkai. Anda bisa langsung lanjut, atau geser 4 sudut bila perlu.'
+            : hasilDeteksi.metode === 'penanda-sudut'
+              ? 'Keempat penanda sudut ditemukan otomatis. Silakan periksa atau geser jika kurang pas.'
+              : 'Keempat tepi kertas ditemukan otomatis. Silakan periksa atau geser jika kurang pas.',
         );
       } else {
         setSudut(buatSudutBawaan(gambarRgba.lebar, gambarRgba.tinggi));
@@ -411,18 +426,41 @@ export function BuatTemplatePage({
     await prosesFotoLjkKosong(fotoMentahRgba);
   };
 
-  const handleLuruskanDanLanjut = async () => {
-    if (!fotoMentahRgba || !sudut) return;
+  const handlePakaiFotoUtuh = async () => {
+    if (!fotoMentahRgba) return;
+    const sudutPenuh: EmpatSudut = {
+      kiriAtas: { x: 0, y: 0 },
+      kananAtas: { x: Math.max(1, fotoMentahRgba.lebar - 1), y: 0 },
+      kananBawah: {
+        x: Math.max(1, fotoMentahRgba.lebar - 1),
+        y: Math.max(1, fotoMentahRgba.tinggi - 1),
+      },
+      kiriBawah: { x: 0, y: Math.max(1, fotoMentahRgba.tinggi - 1) },
+    };
+    setSudut(sudutPenuh);
+    setInfoDeteksiSudut(
+      'Memakai seluruh foto apa adanya (tanpa pemotongan/koreksi sudut).',
+    );
+    await luruskanDenganSudut(sudutPenuh, true);
+  };
+
+  const luruskanDenganSudut = async (
+    sudutTarget: EmpatSudut,
+    tanpaKoreksiSudut = false,
+  ) => {
+    if (!fotoMentahRgba) return;
 
     setSedangProses(true);
     setGalatUmum(null);
-    setPesanProses('Sedang meluruskan kertas LJK...');
+    setPesanProses('Sedang menyiapkan gambar acuan LJK...');
     try {
-      const ukuranBaru = hitungUkuranStandarDariSudut(sudut);
+      const ukuranBaru = hitungUkuranStandarDariSudut(sudutTarget);
       const hasil = await deteksiKertasDiWorker(fotoMentahRgba, {
         jenisPenanda,
         ukuranStandar: ukuranBaru,
-        sudutManual: sudut,
+        ...(tanpaKoreksiSudut
+          ? { tanpaKoreksiSudut: true }
+          : { sudutManual: sudutTarget }),
         sertakanGambarLurus: true,
       });
 
@@ -497,6 +535,11 @@ export function BuatTemplatePage({
       setSedangProses(false);
       setPesanProses('');
     }
+  };
+
+  const handleLuruskanDanLanjut = async () => {
+    if (!sudut) return;
+    await luruskanDenganSudut(sudut, false);
   };
 
   // --- Handler Langkah 4 (Blok Jawaban) ---
@@ -647,7 +690,14 @@ export function BuatTemplatePage({
   };
 
   // --- Handler Langkah 6 (Uji Template & Simpan) ---
-  const jalankanUjiTemplate = async (gambarRgba: GambarMentahRgba) => {
+  const jalankanUjiTemplate = async (
+    gambarRgba: GambarMentahRgba,
+    opsiMode?: {
+      mode?: 'langsung' | 'otomatis' | 'manual';
+      sudutManual?: EmpatSudut;
+    },
+  ) => {
+    const modeAktif = opsiMode?.mode ?? modePosisiUji;
     setSedangProses(true);
     setGalatUmum(null);
     setPesanProses('Sedang membaca LJK uji memakai template baru...');
@@ -656,6 +706,10 @@ export function BuatTemplatePage({
       const hasil = await bacaLjkDiWorker(gambarRgba, {
         template: draftTemplate,
         pengaturan,
+        ...(modeAktif === 'langsung' ? { tanpaKoreksiSudut: true } : {}),
+        ...(modeAktif === 'manual' && opsiMode?.sudutManual
+          ? { sudutManual: opsiMode.sudutManual }
+          : {}),
         sertakanGambarLurus: true,
       });
 
@@ -682,10 +736,38 @@ export function BuatTemplatePage({
     if (!file) return;
 
     setSedangProses(true);
+    setGalatUmum(null);
     setPesanProses('Membaca foto LJK terisi...');
     try {
       const rgba = await ubahFileGambarKeRgba(file, 1600);
-      await jalankanUjiTemplate(rgba);
+      const previewUrl = ubahRgbaKeDataUrl(rgba, 0.82);
+      const sudutPenuh: EmpatSudut = {
+        kiriAtas: { x: 0, y: 0 },
+        kananAtas: { x: Math.max(1, rgba.lebar - 1), y: 0 },
+        kananBawah: {
+          x: Math.max(1, rgba.lebar - 1),
+          y: Math.max(1, rgba.tinggi - 1),
+        },
+        kiriBawah: { x: 0, y: Math.max(1, rgba.tinggi - 1) },
+      };
+
+      if (modePosisiUji === 'manual') {
+        const det = await deteksiKertasDiWorker(rgba, {
+          jenisPenanda,
+          sertakanGambarLurus: false,
+        });
+        setFotoUjiMentah({
+          rgba,
+          previewUrl,
+          sudut: det.berhasil && det.sudut ? det.sudut : sudutPenuh,
+        });
+        setHasilUji(null);
+        setSedangProses(false);
+        setPesanProses('');
+      } else {
+        setFotoUjiMentah({ rgba, previewUrl, sudut: sudutPenuh });
+        await jalankanUjiTemplate(rgba, { mode: modePosisiUji });
+      }
     } catch (err) {
       setSedangProses(false);
       setPesanProses('');
@@ -716,7 +798,8 @@ export function BuatTemplatePage({
         bayangan: 30,
         tanpaPenandaSudut: jenisPenanda === 'tepi-kertas',
       });
-      await jalankanUjiTemplate(rgba);
+      setFotoUjiMentah(null);
+      await jalankanUjiTemplate(rgba, { mode: 'otomatis' });
     } catch (err) {
       setSedangProses(false);
       setPesanProses('');
@@ -853,6 +936,29 @@ export function BuatTemplatePage({
           <p className="text-sm font-bold">
             {pesanProses || 'Sedang memproses...'}
           </p>
+        </div>
+      ) : null}
+
+      {/* Tombol simpan cepat khusus mode Ubah agar tidak harus melompat sampai Langkah 6 */}
+      {modeUbah &&
+      langkah !== 6 &&
+      nama.trim().length >= 2 &&
+      validasiBlok.lengkap ? (
+        <div className="flex items-center justify-between gap-3 rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-3">
+          <p className="text-xs font-semibold text-emerald-950">
+            Selesai mengubah template? Anda bisa langsung menyimpan sekarang.
+          </p>
+          <button
+            type="button"
+            disabled={sedangProses}
+            onClick={() => {
+              void handleSimpanTemplate();
+            }}
+            className="inline-flex min-h-12 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 py-2 text-sm font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
+          >
+            <Check className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>Simpan</span>
+          </button>
         </div>
       ) : null}
 
@@ -1247,17 +1353,31 @@ export function BuatTemplatePage({
             onChange={setSudut}
           />
 
-          <button
-            type="button"
-            disabled={sedangProses}
-            onClick={() => {
-              void handleDeteksiUlangSudut();
-            }}
-            className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-slate-50 px-4 py-2.5 text-sm font-bold text-slate-800 hover:bg-slate-100"
-          >
-            <RotateCcw className="h-4 w-4" aria-hidden="true" />
-            <span>Deteksi Ulang Otomatis</span>
-          </button>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <button
+              type="button"
+              disabled={sedangProses}
+              onClick={() => {
+                void handlePakaiFotoUtuh();
+              }}
+              className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border-2 border-emerald-700 bg-emerald-50 px-4 py-2.5 text-sm font-bold text-emerald-950 hover:bg-emerald-100 disabled:opacity-50"
+            >
+              <Check className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>Foto Sudah Lurus (Pakai Utuh)</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={sedangProses}
+              onClick={() => {
+                void handleDeteksiUlangSudut();
+              }}
+              className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-slate-50 px-4 py-2.5 text-sm font-bold text-slate-800 hover:bg-slate-100 disabled:opacity-50"
+            >
+              <RotateCcw className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>Deteksi Ulang Otomatis</span>
+            </button>
+          </div>
 
           <div className="flex gap-2.5 pt-1">
             <button
@@ -1798,6 +1918,74 @@ export function BuatTemplatePage({
                 : ''}
             </p>
           </div>
+
+          {/* Pilihan mode posisi kertas saat uji */}
+          <div className="space-y-1.5">
+            <p className="text-xs font-bold text-slate-800">
+              Posisi foto LJK uji:
+            </p>
+            <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="Pilih cara pembacaan posisi foto uji">
+              {(
+                [
+                  { id: 'langsung', label: 'Sudah Lurus (Utuh)' },
+                  { id: 'otomatis', label: 'Deteksi Otomatis' },
+                  { id: 'manual', label: 'Atur 4 Sudut' },
+                ] as const
+              ).map((opsi) => (
+                <button
+                  key={opsi.id}
+                  type="button"
+                  aria-pressed={modePosisiUji === opsi.id}
+                  onClick={() => {
+                    setModePosisiUji(opsi.id);
+                    if (fotoUjiMentah && opsi.id !== 'manual') {
+                      void jalankanUjiTemplate(fotoUjiMentah.rgba, {
+                        mode: opsi.id,
+                      });
+                    }
+                  }}
+                  className={`min-h-12 rounded-xl border-2 px-2 py-2 text-xs font-bold transition-colors ${
+                    modePosisiUji === opsi.id
+                      ? 'border-blue-900 bg-blue-900 text-white'
+                      : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
+                  }`}
+                >
+                  {opsi.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Penyesuaian 4 sudut manual untuk foto uji */}
+          {modePosisiUji === 'manual' && fotoUjiMentah ? (
+            <div className="space-y-3 rounded-xl border border-blue-200 bg-blue-50/40 p-3">
+              <CornerAdjuster
+                fotoUrl={fotoUjiMentah.previewUrl}
+                lebarGambar={fotoUjiMentah.rgba.lebar}
+                tinggiGambar={fotoUjiMentah.rgba.tinggi}
+                sudut={fotoUjiMentah.sudut}
+                onChange={(sudutBaru) =>
+                  setFotoUjiMentah((prev) =>
+                    prev ? { ...prev, sudut: sudutBaru } : null,
+                  )
+                }
+              />
+              <button
+                type="button"
+                disabled={sedangProses}
+                onClick={() => {
+                  void jalankanUjiTemplate(fotoUjiMentah.rgba, {
+                    mode: 'manual',
+                    sudutManual: fotoUjiMentah.sudut,
+                  });
+                }}
+                className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-blue-900 px-4 py-2.5 text-sm font-bold text-white hover:bg-blue-800 disabled:opacity-50"
+              >
+                <Check className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>Baca Foto Uji dengan 4 Sudut Ini</span>
+              </button>
+            </div>
+          ) : null}
 
           {/* Tombol uji template */}
           <div className="space-y-2.5">

@@ -238,14 +238,15 @@ export async function unduhRekapExcel(
   });
 
   const url = URL.createObjectURL(blob);
-  try {
-    const tautan = document.createElement('a');
-    tautan.href = url;
-    tautan.download = namaFile;
-    document.body.appendChild(tautan);
-    tautan.click();
-    tautan.remove();
-  } finally {
+  const tautan = document.createElement('a');
+  tautan.href = url;
+  tautan.download = namaFile;
+  document.body.appendChild(tautan);
+  tautan.click();
+  tautan.remove();
+  if (typeof window !== 'undefined') {
+    window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  } else {
     URL.revokeObjectURL(url);
   }
 

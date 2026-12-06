@@ -3,6 +3,7 @@ import {
   Camera,
   ChevronRight,
   FileSpreadsheet,
+  HardDrive,
   Search,
   Trash2,
   Users,
@@ -11,6 +12,7 @@ import { useId, useMemo, useState } from 'react';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
 import { db } from '../db/database.ts';
 import { hapusHasilScan } from '../db/hasilScans.ts';
+import { hapusHasilPerKelas } from '../db/sesiScans.ts';
 import type { HasilScan, Ujian } from '../types/ljk.ts';
 import {
   ambilDaftarKelasUnik,
@@ -55,6 +57,7 @@ export function RekapUjianPage({
     teks: string;
   } | null>(null);
   const [calonHapus, setCalonHapus] = useState<HasilScan | null>(null);
+  const [calonHapusKelas, setCalonHapusKelas] = useState<string | null>(null);
 
   const captionId = useId();
 
@@ -79,15 +82,23 @@ export function RekapUjianPage({
     [hasilTampil],
   );
 
-  const handleEksporExcel = async () => {
-    if (semuaHasil.length === 0) return;
+  const handleEksporExcel = async (hanyaKelasAktif = false) => {
+    const sumber =
+      hanyaKelasAktif && filterKelasAktif !== 'SEMUA'
+        ? semuaHasil.filter((h) => h.kelas.trim() === filterKelasAktif)
+        : semuaHasil;
+    if (sumber.length === 0) return;
     setSedangEkspor(true);
     setPesanLokal(null);
     try {
-      const namaFile = await unduhRekapExcel(ujian, semuaHasil);
+      const ujianUntukNama: Ujian =
+        hanyaKelasAktif && filterKelasAktif !== 'SEMUA'
+          ? { ...ujian, nama: `${ujian.nama} Kelas ${filterKelasAktif}` }
+          : ujian;
+      const namaFile = await unduhRekapExcel(ujianUntukNama, sumber);
       setPesanLokal({
         jenis: 'sukses',
-        teks: `File Excel berhasil diunduh (${namaFile}) berisi ${semuaHasil.length} siswa dalam 2 lembar: Rekap dan Jawaban.`,
+        teks: `File Excel berhasil diunduh (${namaFile}) berisi ${sumber.length} siswa dalam 2 lembar: Rekap dan Jawaban.`,
       });
     } catch (err) {
       setPesanLokal({
@@ -100,6 +111,18 @@ export function RekapUjianPage({
     } finally {
       setSedangEkspor(false);
     }
+  };
+
+  const handleKonfirmasiHapusKelas = async () => {
+    if (!calonHapusKelas) return;
+    const targetKelas = calonHapusKelas;
+    setCalonHapusKelas(null);
+    const jumlah = await hapusHasilPerKelas(ujian.id, targetKelas);
+    setFilterKelas('SEMUA');
+    setPesanLokal({
+      jenis: 'sukses',
+      teks: `Sesi Kelas ${targetKelas} (${jumlah} hasil scan & foto lokal) telah dibersihkan dari perangkat.`,
+    });
   };
 
   const handleKonfirmasiHapus = async () => {
@@ -160,12 +183,18 @@ export function RekapUjianPage({
 
       {/* Info Ujian & Tombol Utama (Ekspor Excel + Tambah Scan) */}
       <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
-        <div>
-          <h2 className="text-base font-bold text-slate-900">{ujian.nama}</h2>
-          <p className="mt-0.5 text-xs text-slate-700">
-            {ujian.kunciJawaban.length} soal &middot; Template:{' '}
-            {ujian.salinanTemplate.nama}
-          </p>
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <h2 className="text-base font-bold text-slate-900">{ujian.nama}</h2>
+            <p className="mt-0.5 text-xs text-slate-700">
+              {ujian.kunciJawaban.length} soal &middot; Template:{' '}
+              {ujian.salinanTemplate.nama}
+            </p>
+          </div>
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-slate-100 px-2.5 py-1.5 text-xs font-bold text-slate-700">
+            <HardDrive className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Scan Lokal</span>
+          </span>
         </div>
 
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -173,12 +202,18 @@ export function RekapUjianPage({
             type="button"
             disabled={semuaHasil.length === 0 || sedangEkspor}
             onClick={() => {
-              void handleEksporExcel();
+              void handleEksporExcel(false);
             }}
             className="inline-flex min-h-14 w-full items-center justify-center gap-2 rounded-2xl bg-emerald-700 px-4 py-3 text-base font-bold text-white shadow-sm transition-colors hover:bg-emerald-800 active:bg-emerald-900 disabled:cursor-not-allowed disabled:opacity-45"
           >
             <FileSpreadsheet className="h-5 w-5 shrink-0" aria-hidden="true" />
-            <span>{sedangEkspor ? 'Menyiapkan Excel...' : 'Ekspor Excel (.xlsx)'}</span>
+            <span>
+              {sedangEkspor
+                ? 'Menyiapkan Excel...'
+                : daftarKelas.length > 1
+                  ? 'Ekspor Semua Kelas (.xlsx)'
+                  : 'Ekspor Excel (.xlsx)'}
+            </span>
           </button>
 
           <button
@@ -192,10 +227,28 @@ export function RekapUjianPage({
         </div>
 
         {semuaHasil.length > 0 && filterKelasAktif !== 'SEMUA' ? (
-          <p className="text-xs text-slate-600">
-            Ekspor Excel mengunduh seluruh {semuaHasil.length} siswa pada ujian
-            ini (terurut rapi per kelas) dalam 1 file.
-          </p>
+          <div className="grid grid-cols-1 gap-2 border-t border-slate-100 pt-2.5 sm:grid-cols-2">
+            <button
+              type="button"
+              disabled={sedangEkspor}
+              onClick={() => {
+                void handleEksporExcel(true);
+              }}
+              className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border-2 border-emerald-700 bg-emerald-50 px-3.5 py-2 text-sm font-bold text-emerald-950 hover:bg-emerald-100 disabled:opacity-45"
+            >
+              <FileSpreadsheet className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>Ekspor Kelas {filterKelasAktif} Saja</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setCalonHapusKelas(filterKelasAktif)}
+              className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-sm font-bold text-red-800 hover:bg-red-100"
+            >
+              <Trash2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>Bersihkan Sesi Kelas {filterKelasAktif}</span>
+            </button>
+          </div>
         ) : null}
       </section>
 
@@ -498,6 +551,25 @@ export function RekapUjianPage({
         onCancel={() => setCalonHapus(null)}
         onConfirm={() => {
           void handleKonfirmasiHapus();
+        }}
+      />
+      <ConfirmDialog
+        open={calonHapusKelas !== null}
+        title={
+          calonHapusKelas
+            ? `Bersihkan Sesi Kelas ${calonHapusKelas}?`
+            : 'Bersihkan Sesi Kelas?'
+        }
+        description={
+          calonHapusKelas
+            ? `Semua hasil scan dan foto LJK lokal milik Kelas ${calonHapusKelas} pada ujian ini akan dihapus dari perangkat untuk menghemat ruang. Pastikan Anda sudah mengekspor nilai ke Excel. Data ujian & kelas lain tetap aman.`
+            : ''
+        }
+        confirmLabel="Hapus Sesi Kelas"
+        destructive
+        onCancel={() => setCalonHapusKelas(null)}
+        onConfirm={() => {
+          void handleKonfirmasiHapusKelas();
         }}
       />
     </div>

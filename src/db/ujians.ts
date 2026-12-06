@@ -1,6 +1,10 @@
 import { HURUF_PILIHAN } from '../omr/geometry.ts';
 import type { HasilBacaLJK } from '../omr/types.ts';
 import type { TemplateLJK, Ujian } from '../types/ljk.ts';
+import {
+  dorongHapusUjianKeCloudLatar,
+  dorongUjianKeCloudLatar,
+} from './cloudSync.ts';
 import { buatId, db, type KoreksiLJKDatabase } from './database.ts';
 
 export interface HasilParseKetikCepat {
@@ -276,6 +280,7 @@ export async function simpanUjianBaru(
     salinanTemplate.jumlahPilihan,
   );
 
+  const sekarang = new Date().toISOString();
   const ujian: Ujian = {
     id: buatId(),
     nama: input.nama.trim(),
@@ -283,10 +288,14 @@ export async function simpanUjianBaru(
     idTemplate: salinanTemplate.id,
     salinanTemplate,
     kunciJawaban: kunciNormal,
-    tanggalDibuat: new Date().toISOString(),
+    tanggalDibuat: sekarang,
+    tanggalDiubah: sekarang,
   };
 
   await database.ujians.put(ujian);
+  if (database === db) {
+    dorongUjianKeCloudLatar(ujian);
+  }
   return ujian;
 }
 
@@ -300,8 +309,13 @@ export async function perbaruiUjian(
     throw new Error('Ujian yang ingin diubah tidak ditemukan.');
   }
 
+  const jumlahScan = await database.hasilScans
+    .where('idUjian')
+    .equals(lama.id)
+    .count();
+
   const salinanTemplate =
-    input.template.id === lama.idTemplate
+    input.template.id === lama.idTemplate && jumlahScan > 0
       ? lama.salinanTemplate
       : await gandakanTemplateUntukUjian(input.template);
 
@@ -318,9 +332,13 @@ export async function perbaruiUjian(
     idTemplate: salinanTemplate.id,
     salinanTemplate,
     kunciJawaban: kunciNormal,
+    tanggalDiubah: new Date().toISOString(),
   };
 
   await database.ujians.put(terbaru);
+  if (database === db) {
+    dorongUjianKeCloudLatar(terbaru);
+  }
   return terbaru;
 }
 
@@ -330,10 +348,14 @@ export async function hapusUjian(
 ): Promise<void> {
   await database.transaction(
     'rw',
-    [database.ujians, database.hasilScans],
+    [database.ujians, database.sesiScans, database.hasilScans],
     async () => {
       await database.hasilScans.where('idUjian').equals(id).delete();
+      await database.sesiScans.where('idUjian').equals(id).delete();
       await database.ujians.delete(id);
     },
   );
+  if (database === db) {
+    dorongHapusUjianKeCloudLatar(id);
+  }
 }

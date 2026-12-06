@@ -1,6 +1,7 @@
 import type {
   HasilScan,
   PengaturanAplikasi,
+  SesiScan,
   TemplateLJK,
   Ujian,
 } from '../types/ljk.ts';
@@ -34,6 +35,7 @@ export interface FormatCadanganLJK {
   data: {
     templates: TemplateTerserialisasi[];
     ujians: UjianTerserialisasi[];
+    sesiScans?: SesiScan[];
     hasilScans: HasilScanTerserialisasi[];
     pengaturan: PengaturanAplikasi;
   };
@@ -60,11 +62,14 @@ export async function blobKeDataUrl(blob: Blob): Promise<string> {
 }
 
 export function dataUrlKeBlob(dataUrl: string): Blob {
-  const cocok = /^data:([^;,]+);base64,(.+)$/.exec(dataUrl);
+  const cocok = /^data:([^;,]+)(?:;[^,]*)*;base64,(.*)$/.exec(dataUrl.trim());
   if (!cocok) {
     throw new Error('Format gambar di dalam file cadangan tidak dikenali.');
   }
   const [, tipe, base64] = cocok;
+  if (!base64) {
+    return new Blob([], { type: tipe });
+  }
   const biner = atob(base64);
   const bytes = new Uint8Array(biner.length);
   for (let i = 0; i < biner.length; i++) {
@@ -73,13 +78,22 @@ export function dataUrlKeBlob(dataUrl: string): Blob {
   return new Blob([bytes], { type: tipe });
 }
 
+function adalahBlobValid(nilai: unknown): nilai is Blob {
+  return (
+    typeof Blob !== 'undefined' &&
+    nilai instanceof Blob &&
+    typeof nilai.arrayBuffer === 'function' &&
+    nilai.size > 0
+  );
+}
+
 async function serialisasiTemplate(
   template: TemplateLJK,
 ): Promise<TemplateTerserialisasi> {
   const { gambarContoh, ...sisa } = template;
   return {
     ...sisa,
-    ...(gambarContoh
+    ...(adalahBlobValid(gambarContoh)
       ? { gambarContoh: await blobKeDataUrl(gambarContoh) }
       : {}),
   };
@@ -89,21 +103,24 @@ function deserialisasiTemplate(
   template: TemplateTerserialisasi,
 ): TemplateLJK {
   const { gambarContoh, ...sisa } = template;
+  const blobGambar =
+    typeof gambarContoh === 'string' && gambarContoh.trim().length > 0
+      ? dataUrlKeBlob(gambarContoh)
+      : undefined;
   return {
     ...sisa,
-    ...(typeof gambarContoh === 'string' && gambarContoh.length > 0
-      ? { gambarContoh: dataUrlKeBlob(gambarContoh) }
-      : {}),
+    ...(blobGambar && blobGambar.size > 0 ? { gambarContoh: blobGambar } : {}),
   };
 }
 
 export async function buatObjekCadangan(
   database: KoreksiLJKDatabase = db,
 ): Promise<FormatCadanganLJK> {
-  const [templatesMentah, ujiansMentah, hasilMentah, pengaturan] =
+  const [templatesMentah, ujiansMentah, sesiScans, hasilMentah, pengaturan] =
     await Promise.all([
       database.templates.toArray(),
       database.ujians.toArray(),
+      database.sesiScans.toArray(),
       database.hasilScans.toArray(),
       ambilPengaturan(database),
     ]);
@@ -122,7 +139,9 @@ export async function buatObjekCadangan(
       const { fotoLurus, ...sisa } = hasil;
       return {
         ...sisa,
-        ...(fotoLurus ? { fotoLurus: await blobKeDataUrl(fotoLurus) } : {}),
+        ...(adalahBlobValid(fotoLurus)
+          ? { fotoLurus: await blobKeDataUrl(fotoLurus) }
+          : {}),
       };
     }),
   );
@@ -134,6 +153,7 @@ export async function buatObjekCadangan(
     data: {
       templates,
       ujians,
+      sesiScans,
       hasilScans,
       pengaturan,
     },
@@ -146,10 +166,12 @@ export function bacaDanValidasiCadangan(teksJson: string): {
 } {
   let hasilParse: unknown;
   try {
-    hasilParse = JSON.parse(teksJson);
+    // Hapus UTF-8 BOM jika file pernah dibuka/disimpan ulang oleh editor
+    const bersih = teksJson.replace(/^\uFEFF/, '').trim();
+    hasilParse = JSON.parse(bersih);
   } catch {
     throw new Error(
-      'File yang dipilih bukan file cadangan yang sah (format tidak terbaca).',
+      'File yang dipilih bukan file cadangan yang sah (format tidak terbaca atau file terpotong).',
     );
   }
 
@@ -210,21 +232,33 @@ export async function pulihkanDariCadangan(
   }));
   const hasilScans: HasilScan[] = cadangan.data.hasilScans.map((hasil) => {
     const { fotoLurus, ...sisa } = hasil;
+    const blobFoto =
+      typeof fotoLurus === 'string' && fotoLurus.trim().length > 0
+        ? dataUrlKeBlob(fotoLurus)
+        : undefined;
     return {
       ...sisa,
-      ...(typeof fotoLurus === 'string' && fotoLurus.length > 0
-        ? { fotoLurus: dataUrlKeBlob(fotoLurus) }
-        : {}),
+      ...(blobFoto && blobFoto.size > 0 ? { fotoLurus: blobFoto } : {}),
     };
   });
+  const sesiScans: SesiScan[] = Array.isArray(cadangan.data.sesiScans)
+    ? cadangan.data.sesiScans
+    : [];
   const pengaturan = normalkanPengaturan(cadangan.data.pengaturan);
 
   await database.transaction(
     'rw',
-    [database.templates, database.ujians, database.hasilScans, database.pengaturan],
+    [
+      database.templates,
+      database.ujians,
+      database.sesiScans,
+      database.hasilScans,
+      database.pengaturan,
+    ],
     async () => {
       await database.templates.clear();
       await database.ujians.clear();
+      await database.sesiScans.clear();
       await database.hasilScans.clear();
       await database.pengaturan.clear();
 
@@ -233,6 +267,9 @@ export async function pulihkanDariCadangan(
       }
       if (ujians.length > 0) {
         await database.ujians.bulkPut(ujians);
+      }
+      if (sesiScans.length > 0) {
+        await database.sesiScans.bulkPut(sesiScans);
       }
       if (hasilScans.length > 0) {
         await database.hasilScans.bulkPut(hasilScans);
@@ -270,14 +307,16 @@ export async function unduhFileCadangan(
   const namaFile = buatNamaFileCadangan(waktuSekarang);
 
   const url = URL.createObjectURL(blob);
-  try {
-    const tautan = document.createElement('a');
-    tautan.href = url;
-    tautan.download = namaFile;
-    document.body.appendChild(tautan);
-    tautan.click();
-    tautan.remove();
-  } finally {
+  const tautan = document.createElement('a');
+  tautan.href = url;
+  tautan.download = namaFile;
+  document.body.appendChild(tautan);
+  tautan.click();
+  tautan.remove();
+  // Tunda pencabutan object URL agar browser HP sempat menyelesaikan proses unduhan
+  if (typeof window !== 'undefined') {
+    window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  } else {
     URL.revokeObjectURL(url);
   }
 

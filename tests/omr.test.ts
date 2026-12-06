@@ -535,4 +535,53 @@ describe('Mesin Pembaca OpenCV.js (Alur Penuh)', () => {
     assert.equal(hasil.identitas?.nilaiTerbaca, 'BUDI SANTOSO');
     assert.equal(hasil.ringkasanNilai?.benar, 50);
   });
+
+  it('membaca foto LJK yang sudah lurus & memenuhi bingkai tanpa merusak posisi (mode langsung & otomatis)', () => {
+    const templateLurus: TemplateLJK = {
+      ...TEMPLATE_CONTOH_40_SOAL,
+      jenisPenanda: 'tepi-kertas',
+    };
+
+    // Buat foto lurus lalu potong tepat seukuran kertas (penuh bingkai, tanpa pinggiran meja gelap)
+    const fotoDenganMeja = buatFotoContohLjkDenganOpenCv(cv, templateLurus, {
+      jawabanDiisi: KUNCI_CONTOH_40_SOAL,
+      tanpaPenandaSudut: true,
+      kemiringanDerajat: 0,
+      perspektif: 0,
+      bayangan: 0,
+    });
+    const deteksiAwal = deteksiDanLuruskanKertas(cv, fotoDenganMeja, {
+      jenisPenanda: 'tepi-kertas',
+      ukuranStandar: templateLurus.ukuranStandar,
+      sertakanGambarLurus: true,
+    });
+    assert.equal(deteksiAwal.berhasil, true);
+    const fotoSudahLurusPenuh = deteksiAwal.gambarLurus!;
+
+    // 1. Mode eksplisit tanpaKoreksiSudut: true -> langsung 100% akurat
+    const hasilLangsung = bacaLjkDenganOpenCv(cv, fotoSudahLurusPenuh, {
+      template: templateLurus,
+      pengaturan: PENGATURAN_AWAL,
+      kunciJawaban: KUNCI_CONTOH_40_SOAL,
+      tanpaKoreksiSudut: true,
+      sertakanGambarLurus: false,
+    });
+    assert.equal(hasilLangsung.berhasil, true);
+    assert.equal(hasilLangsung.metodeDeteksi, 'langsung');
+    assert.equal(hasilLangsung.perluFotoUlang, false);
+    assert.equal(hasilLangsung.ringkasanNilai?.benar, 40);
+    assert.equal(hasilLangsung.ringkasanNilai?.nilai, 100);
+
+    // 2. Mode otomatis pada foto penuh kertas (tanpa meja gelap) -> tidak salah memotong kotak dalam
+    const hasilOtomatis = bacaLjkDenganOpenCv(cv, fotoSudahLurusPenuh, {
+      template: templateLurus,
+      pengaturan: PENGATURAN_AWAL,
+      kunciJawaban: KUNCI_CONTOH_40_SOAL,
+      sertakanGambarLurus: false,
+    });
+    assert.equal(hasilOtomatis.berhasil, true);
+    assert.equal(hasilOtomatis.metodeDeteksi, 'langsung');
+    assert.equal(hasilOtomatis.ringkasanNilai?.benar, 40);
+    assert.equal(hasilOtomatis.ringkasanNilai?.nilai, 100);
+  });
 });

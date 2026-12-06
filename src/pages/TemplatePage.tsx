@@ -1,14 +1,18 @@
 import { useLiveQuery } from 'dexie-react-hooks';
-import { Copy, LayoutGrid, Pencil, Plus, Trash2 } from 'lucide-react';
+import { Cloud, Copy, LayoutGrid, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
 import { db } from '../db/database.ts';
 import { duplikatTemplate, hapusTemplate } from '../db/templates.ts';
+import type { StatusCloudSync } from '../hooks/useCloudSync.ts';
 import type { TemplateLJK } from '../types/ljk.ts';
 
 interface TemplatePageProps {
   onCreateTemplate: () => void;
   onEditTemplate: (template: TemplateLJK) => void;
+  cloudSync?: StatusCloudSync;
+  isOffline?: boolean;
+  onOpenPengaturan?: () => void;
   pesanBanner?: string | null;
   onTutupBanner?: () => void;
 }
@@ -48,6 +52,9 @@ function PratinjauMini({ blob, nama }: { blob?: Blob; nama: string }) {
 export function TemplatePage({
   onCreateTemplate,
   onEditTemplate,
+  cloudSync,
+  isOffline = false,
+  onOpenPengaturan,
   pesanBanner,
   onTutupBanner,
 }: TemplatePageProps) {
@@ -110,7 +117,37 @@ export function TemplatePage({
       </button>
 
       <section className="space-y-3">
-        <h2 className="text-base font-bold text-slate-800">Daftar Template</h2>
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-base font-bold text-slate-800">Daftar Template</h2>
+          {cloudSync?.terkonfigurasi ? (
+            <button
+              type="button"
+              disabled={cloudSync.sedangSinkron || isOffline}
+              onClick={() => {
+                void cloudSync.sinkronkanSekarang();
+              }}
+              className="inline-flex min-h-12 items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-950 hover:bg-emerald-100 disabled:opacity-50"
+            >
+              {cloudSync.sedangSinkron ? (
+                <RefreshCw className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Cloud className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span>
+                {cloudSync.sedangSinkron ? 'Menyinkronkan...' : 'Sinkron Online'}
+              </span>
+            </button>
+          ) : onOpenPengaturan ? (
+            <button
+              type="button"
+              onClick={onOpenPengaturan}
+              className="inline-flex min-h-12 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+            >
+              <Cloud className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Atur DB Online</span>
+            </button>
+          ) : null}
+        </div>
 
         {!daftarTemplate || daftarTemplate.length === 0 ? (
           <div className="rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-xs">

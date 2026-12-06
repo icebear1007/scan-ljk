@@ -16,6 +16,7 @@ export type MetodeDeteksiKertas =
   | 'penanda-sudut'
   | 'tepi-kertas'
   | 'manual'
+  | 'langsung'
   | 'gagal';
 
 export type StatusBulatan = 'terisi' | 'kosong' | 'ragu';
@@ -117,6 +118,8 @@ export interface OpsiBacaLJK {
   pengaturan: PengaturanAplikasi;
   kunciJawaban?: string[];
   sudutManual?: EmpatSudut;
+  /** Jika true, lewati deteksi sudut & koreksi perspektif (pakai foto utuh apa adanya). */
+  tanpaKoreksiSudut?: boolean;
   sertakanGambarLurus?: boolean;
 }
 
@@ -125,5 +128,7 @@ export interface OpsiDeteksiKertas {
   /** Jika dikosongkan, ukuran lurus dihitung otomatis mengikuti rasio asli kertas. */
   ukuranStandar?: TemplateLJK['ukuranStandar'];
   sudutManual?: EmpatSudut;
+  /** Jika true, gunakan seluruh bingkai foto tanpa deteksi/koreksi sudut otomatis. */
+  tanpaKoreksiSudut?: boolean;
   sertakanGambarLurus?: boolean;
 }
