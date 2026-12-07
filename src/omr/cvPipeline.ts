@@ -757,7 +757,7 @@ function ukurIsiDanCincinPilihan(
   radius: number,
   jarakX?: number,
   jarakY?: number,
-): { isi: number; cincin: number } {
+): { isi: number; cincin: number; cakupanInti: number } {
   const cx = Math.round(pusat.x);
   const cy = Math.round(pusat.y);
 
@@ -800,6 +800,7 @@ function ukurIsiDanCincinPilihan(
 
   let sumInti = 0;
   let cntInti = 0;
+  let cntTerarsirInti = 0;
   let sumCincin = 0;
   let cntCincin = 0;
 
@@ -817,6 +818,7 @@ function ukurIsiDanCincinPilihan(
       if (d2 <= rInti2) {
         sumInti += d;
         cntInti++;
+        if (selisih > 16) cntTerarsirInti++;
       } else {
         sumCincin += d;
         cntCincin++;
@@ -827,6 +829,8 @@ function ukurIsiDanCincinPilihan(
   return {
     isi: cntInti > 0 ? Number((sumInti / cntInti).toFixed(3)) : 0,
     cincin: cntCincin > 0 ? Number((sumCincin / cntCincin).toFixed(3)) : 0,
+    cakupanInti:
+      cntInti > 0 ? Number((cntTerarsirInti / cntInti).toFixed(3)) : 0,
   };
 }
 
@@ -1065,6 +1069,21 @@ export function tingkatkanKontrasDokumenRgba(
       let lumaBaru = ((luma - 26) / (232 - 26)) * 255;
       if (lumaBaru < 0) lumaBaru = 0;
       else if (lumaBaru > 255) lumaBaru = 255;
+
+      // Penguatan anti-silau khusus grafit pensil 2B (abu-abu netral R≈G≈B pada nada tengah 75..215):
+      // Menggelapkan pensil 2B yang memantulkan lampu/senter tanpa menyentuh kertas putih (>=220)
+      // dan tanpa mengubah tinta cetak berwarna (biru/cyan/merah) agar color-dropout tetap optimal.
+      const maksC = rn > gn ? (rn > bn ? rn : bn) : gn > bn ? gn : bn;
+      const minC = rn < gn ? (rn < bn ? rn : bn) : gn < bn ? gn : bn;
+      const chroma = maksC - minC;
+      if (chroma < 22 && lumaBaru > 45 && lumaBaru < 220) {
+        const bobotNetral = chroma <= 12 ? 1 : (22 - chroma) / 10;
+        const bobotNada = lumaBaru >= 200 ? (220 - lumaBaru) / 20 : 1;
+        const norm = lumaBaru / 255;
+        const gelapGrafit = Math.pow(norm, 1.65) * 255;
+        const bobot = bobotNetral * bobotNada;
+        lumaBaru = lumaBaru * (1 - bobot) + gelapGrafit * bobot;
+      }
 
       if (luma <= 1) {
         hasil[p] = 0;
@@ -1712,7 +1731,7 @@ export function bacaLjkDenganOpenCv(
       }
     }
 
-    const { data: channelTinta } = buatChannelTintaAdaptif(
+    const { data: channelTinta, warnaFormulir } = buatChannelTintaAdaptif(
       lurusRgba.data as Uint8Array,
       grayDataUkur,
       lebarStd,
@@ -1736,21 +1755,38 @@ export function bacaLjkDenganOpenCv(
         ),
       }));
 
-      // Hitung nilai dasar cincin (terendah ke-2) di baris ini untuk mendeteksi
-      // jawaban yang dilingkari (hollow circle) tanpa terganggu garis lingkaran cetakan.
+      // Hitung nilai dasar cincin & isi (terendah ke-2) di baris ini untuk mendeteksi
+      // jawaban yang dilingkari maupun pensil 2B mengkilap tanpa false positive di bulatan kosong.
       const cincinUrut = ukurBaris
         .map((u) => u.cincin)
         .sort((a, b) => a - b);
       const dasarCincin = cincinUrut.length >= 2 ? cincinUrut[1] : 0;
 
+      const isiUrut = ukurBaris.map((u) => u.isi).sort((a, b) => a - b);
+      const dasarIsi = isiUrut.length >= 2 ? isiUrut[1] : 0;
+
       const pengukuranMentah: Array<Omit<PengukuranBulatan, 'status'>> =
-        ukurBaris.map(({ pil, isi, cincin }) => {
+        ukurBaris.map(({ pil, isi, cincin, cakupanInti }) => {
           const lonjakanCincin = Math.max(0, cincin - dasarCincin);
           const rasioCincinEfektif =
             lonjakanCincin >= 0.14
               ? Number(Math.min(1, lonjakanCincin * 1.35 + 0.14).toFixed(3))
               : 0;
-          const rasioGelap = Math.max(isi, rasioCincinEfektif);
+
+          // Penguatan khusus pensil 2B yang memantulkan cahaya (silau lampu/senter) pada formulir
+          // cetak berwarna (mis. LJK biru/cyan): hanya aktif jika >= 72% luas inti terarsir merata
+          // DAN selisihnya jelas di atas bulatan kosong lain di baris sama (>= +0.14).
+          let isiEfektif = isi;
+          if (
+            warnaFormulir !== 'hitam' &&
+            cakupanInti >= 0.72 &&
+            isi >= 0.24 &&
+            isi - dasarIsi >= 0.14
+          ) {
+            isiEfektif = Number(Math.min(1, isi * 1.38 + 0.06).toFixed(3));
+          }
+
+          const rasioGelap = Math.max(isiEfektif, rasioCincinEfektif);
           return {
             label: pil.label,
             pusat: pil.pusat,

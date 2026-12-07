@@ -717,6 +717,58 @@ export function PengaturanPage({
         </div>
 
         <div className="space-y-4">
+          {/* Preset cepat 1 ketuk untuk pensil 2B silau lampu vs standar */}
+          <div className="space-y-1.5">
+            <p className="text-xs font-bold text-slate-800">
+              Pilih cepat mode kepekaan:
+            </p>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <button
+                type="button"
+                aria-pressed={pengaturan.ambangTerisi >= 0.4}
+                onClick={() => {
+                  void simpanPengaturan({
+                    ambangTerisi: 0.45,
+                    ambangKosong: 0.2,
+                  });
+                }}
+                className={`min-h-12 rounded-xl border-2 px-3 py-2 text-left transition-colors ${
+                  pengaturan.ambangTerisi >= 0.4
+                    ? 'border-blue-900 bg-blue-50 text-blue-950'
+                    : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
+                }`}
+              >
+                <span className="block text-sm font-bold">Normal (Bawaan)</span>
+                <span className="block text-[11px] text-slate-600">
+                  Terisi 0,45 · Kosong 0,20 (ketat terhadap bekas hapus)
+                </span>
+              </button>
+
+              <button
+                type="button"
+                aria-pressed={pengaturan.ambangTerisi < 0.4}
+                onClick={() => {
+                  void simpanPengaturan({
+                    ambangTerisi: 0.32,
+                    ambangKosong: 0.18,
+                  });
+                }}
+                className={`min-h-12 rounded-xl border-2 px-3 py-2 text-left transition-colors ${
+                  pengaturan.ambangTerisi < 0.4
+                    ? 'border-emerald-700 bg-emerald-50 text-emerald-950'
+                    : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
+                }`}
+              >
+                <span className="block text-sm font-bold">
+                  Peka Pensil 2B (Anti-Silau)
+                </span>
+                <span className="block text-[11px] text-slate-600">
+                  Terisi 0,32 · Kosong 0,18 (cocok saat grafit kena lampu)
+                </span>
+              </button>
+            </div>
+          </div>
+
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">
               <label

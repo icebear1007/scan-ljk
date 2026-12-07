@@ -442,9 +442,11 @@ export function KameraLjkModal({
             {judul}
           </h1>
           <p className="truncate text-[11px] text-slate-300">
-            {template
-              ? `Paskan LJK & kotak jawaban pada garis hijau`
-              : `Paskan keempat tepi kertas di dalam bingkai`}
+            {senterAktif && senterDidukung !== false
+              ? 'Jika pensil 2B mengkilap kena senter, miringkan HP ~10° atau matikan senter'
+              : template
+                ? 'Paskan LJK & kotak jawaban pada garis hijau'
+                : 'Paskan keempat tepi kertas di dalam bingkai'}
           </p>
         </div>
 

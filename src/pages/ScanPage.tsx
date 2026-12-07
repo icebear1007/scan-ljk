@@ -16,7 +16,7 @@ import {
   type HasilJepretKamera,
 } from '../components/scan/KameraLjkModal.tsx';
 import { CornerAdjuster } from '../components/template/CornerAdjuster.tsx';
-import { ambilPengaturan, db } from '../db/database.ts';
+import { ambilPengaturan, db, simpanPengaturan } from '../db/database.ts';
 import {
   ambilSesiUjian,
   buatAtauAmbilSesiKelas,
@@ -679,35 +679,62 @@ export function ScanPage({
             </p>
           </div>
 
-          {/* Toggle Auto-Kontras cepat */}
-          <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <Sparkles
-                className="h-4 w-4 shrink-0 text-emerald-700"
-                aria-hidden="true"
-              />
-              <span className="text-xs font-bold text-slate-900">
-                Auto-Kontras &amp; Perata Cahaya
-              </span>
+          {/* Toggle Auto-Kontras & Mode Peka Pensil 2B */}
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Sparkles
+                  className="h-4 w-4 shrink-0 text-emerald-700"
+                  aria-hidden="true"
+                />
+                <span className="text-xs font-bold text-slate-900">
+                  Auto-Kontras
+                </span>
+              </div>
+              <button
+                type="button"
+                aria-pressed={fotoDipilih.pakaiAutoKontras}
+                onClick={() =>
+                  setFotoDipilih((prev) =>
+                    prev
+                      ? { ...prev, pakaiAutoKontras: !prev.pakaiAutoKontras }
+                      : null,
+                  )
+                }
+                className={`min-h-12 shrink-0 rounded-xl px-3 py-2 text-xs font-bold transition-colors ${
+                  fotoDipilih.pakaiAutoKontras
+                    ? 'bg-emerald-700 text-white'
+                    : 'border border-slate-300 bg-white text-slate-800'
+                }`}
+              >
+                {fotoDipilih.pakaiAutoKontras ? 'Aktif' : 'Asli'}
+              </button>
             </div>
-            <button
-              type="button"
-              aria-pressed={fotoDipilih.pakaiAutoKontras}
-              onClick={() =>
-                setFotoDipilih((prev) =>
-                  prev
-                    ? { ...prev, pakaiAutoKontras: !prev.pakaiAutoKontras }
-                    : null,
-                )
-              }
-              className={`min-h-12 shrink-0 rounded-xl px-3.5 py-2 text-xs font-bold transition-colors ${
-                fotoDipilih.pakaiAutoKontras
-                  ? 'bg-emerald-700 text-white'
-                  : 'border border-slate-300 bg-white text-slate-800'
-              }`}
-            >
-              {fotoDipilih.pakaiAutoKontras ? 'Aktif' : 'Foto Asli'}
-            </button>
+
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
+              <span className="text-xs font-bold text-slate-900">
+                Peka Pensil 2B
+              </span>
+              <button
+                type="button"
+                aria-pressed={pengaturan.ambangTerisi < 0.4}
+                onClick={() => {
+                  const sedangPeka = pengaturan.ambangTerisi < 0.4;
+                  void simpanPengaturan(
+                    sedangPeka
+                      ? { ambangTerisi: 0.45, ambangKosong: 0.2 }
+                      : { ambangTerisi: 0.32, ambangKosong: 0.18 },
+                  );
+                }}
+                className={`min-h-12 shrink-0 rounded-xl px-3 py-2 text-xs font-bold transition-colors ${
+                  pengaturan.ambangTerisi < 0.4
+                    ? 'bg-emerald-700 text-white'
+                    : 'border border-slate-300 bg-white text-slate-800'
+                }`}
+              >
+                {pengaturan.ambangTerisi < 0.4 ? 'Aktif' : 'Normal'}
+              </button>
+            </div>
           </div>
 
           {modePosisi === 'manual' ? (

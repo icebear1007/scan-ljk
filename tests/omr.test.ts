@@ -779,4 +779,118 @@ describe('Mesin Pembaca OpenCV.js (Alur Penuh)', () => {
       lembar.delete();
     }
   });
+
+  it('membaca pensil 2B yang mengkilap kena lampu tanpa false positive pada bulatan kosong', () => {
+    const templateCyan: TemplateLJK = {
+      id: 'uji-anti-silau-2b',
+      nama: 'Uji Anti-Silau Pensil 2B (20 Soal)',
+      jumlahSoal: 20,
+      jumlahPilihan: 4,
+      ukuranStandar: { lebar: 1414, tinggi: 982 },
+      jenisPenanda: 'tepi-kertas',
+      blokJawaban: [
+        {
+          nomorAwal: 1,
+          jumlahNomor: 10,
+          titikBulatanPertama: { x: 80, y: 740 },
+          titikBulatanTerakhir: { x: 176, y: 947 },
+          jumlahPilihan: 4,
+          radiusBulatan: 4,
+        },
+        {
+          nomorAwal: 11,
+          jumlahNomor: 10,
+          titikBulatanPertama: { x: 260, y: 740 },
+          titikBulatanTerakhir: { x: 356, y: 947 },
+          jumlahPilihan: 4,
+          radiusBulatan: 4,
+        },
+      ],
+      tanggalDibuat: '2026-12-07T00:00:00.000Z',
+      tanggalDiubah: '2026-12-07T00:00:00.000Z',
+    };
+
+    const posisi = hitungPosisiSemuaSoal(templateCyan);
+    const kunci = Array.from({ length: 20 }, (_, i) => ['A', 'B', 'C', 'D'][i % 4]);
+    const presetPeka2B = {
+      ...PENGATURAN_AWAL,
+      ambangTerisi: 0.32,
+      ambangKosong: 0.18,
+    };
+
+    const lembar = new cv.Mat(982, 1414, cv.CV_8UC4, new cv.Scalar(246, 248, 250, 255));
+    try {
+      for (const soal of posisi) {
+        for (const pil of soal.pilihan) {
+          const pt = new cv.Point(Math.round(pil.pusat.x), Math.round(pil.pusat.y));
+          cv.circle(lembar, pt, 8, new cv.Scalar(115, 170, 195, 255), 2, cv.LINE_AA);
+          cv.putText(
+            lembar,
+            pil.label,
+            new cv.Point(pt.x - 4, pt.y + 4),
+            cv.FONT_HERSHEY_SIMPLEX,
+            0.38,
+            new cv.Scalar(115, 170, 195, 255),
+            1,
+            cv.LINE_AA,
+          );
+        }
+      }
+
+      // 1. Lembar kosong dengan auto-kontras + preset Peka Pensil 2B -> 0 false positive
+      const hasilKosongPeka = bacaLjkDenganOpenCv(
+        cv,
+        { lebar: 1414, tinggi: 982, data: new Uint8ClampedArray(lembar.data) },
+        {
+          template: templateCyan,
+          pengaturan: presetPeka2B,
+          tanpaKoreksiSudut: true,
+          tingkatkanKontras: true,
+          sertakanGambarLurus: false,
+        },
+      );
+      assert.equal(hasilKosongPeka.berhasil, true);
+      assert.equal(
+        hasilKosongPeka.hasilPerNomor.filter((h) => h.statusMentah === 'kosong').length,
+        20,
+      );
+
+      // 2. Isi pensil 2B memantul cahaya lampu (abu-abu perak netral 184-190 + hotspot silau,
+      //    serta sebagian dilingkari pensil 2B silau 172), sisakan nomor 19-20 kosong
+      for (let i = 0; i < 18; i++) {
+        const p = posisi[i].pilihan[i % 4].pusat;
+        const cx = Math.round(p.x);
+        const cy = Math.round(p.y);
+        if (i < 10) {
+          cv.circle(lembar, new cv.Point(cx, cy), 8, new cv.Scalar(186, 186, 190, 255), -1, cv.LINE_AA);
+        } else if (i < 14) {
+          cv.circle(lembar, new cv.Point(cx, cy), 8, new cv.Scalar(150, 150, 154, 255), -1, cv.LINE_AA);
+          cv.circle(lembar, new cv.Point(cx + 1, cy - 1), 4, new cv.Scalar(202, 202, 206, 255), -1, cv.LINE_AA);
+        } else {
+          cv.circle(lembar, new cv.Point(cx, cy), 10, new cv.Scalar(172, 172, 176, 255), 2, cv.LINE_AA);
+        }
+      }
+
+      const hasilSilau = bacaLjkDenganOpenCv(
+        cv,
+        { lebar: 1414, tinggi: 982, data: new Uint8ClampedArray(lembar.data) },
+        {
+          template: templateCyan,
+          pengaturan: presetPeka2B,
+          kunciJawaban: kunci,
+          tanpaKoreksiSudut: true,
+          tingkatkanKontras: true,
+          sertakanGambarLurus: false,
+        },
+      );
+      assert.equal(hasilSilau.berhasil, true);
+      assert.equal(hasilSilau.ringkasanNilai?.benar, 18);
+      assert.equal(hasilSilau.ringkasanNilai?.kosong, 2);
+      assert.equal(hasilSilau.ringkasanNilai?.salah, 0);
+      assert.equal(hasilSilau.statusPerNomor[18], 'kosong');
+      assert.equal(hasilSilau.statusPerNomor[19], 'kosong');
+    } finally {
+      lembar.delete();
+    }
+  });
 });
