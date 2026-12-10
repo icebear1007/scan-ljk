@@ -1,0 +1,6 @@
+Model: bubble-classifier.onnx (LjkBubbleNet)
+Architecture: 4-layer Conv2D + BatchNorm + Dual Global Avg/Max Pool + 2-layer MLP (~56K params, ~210 KB)
+Input:  patches [B, 3, 32, 32] float32 (ink_norm, gray_norm, row_diff)
+Output: logits  [B, 3] float32 ([kosong, terisi, ragu])
+Trained via: scripts/train-bubble-cnn.py (synthetic blue/red/green/B&W LJK bubbles, circled pen/pencil, filled, crossed, neighbor graze, and erased smudges)
+License: Project internal / MIT

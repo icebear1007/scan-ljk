@@ -660,6 +660,38 @@ function buatChannelTintaAdaptif(
   return { data: out, warnaFormulir };
 }
 
+/**
+ * Menghasilkan kanal tinta adaptif (bebas warna cetakan formulir biru/merah/hijau) dan
+ * kanal keabuan dari gambar LJK yang sudah lurus agar dapat dibaca oleh AI Tiny-CNN offline
+ * tanpa perlu alokasi OpenCV Mat tambahan.
+ */
+export function siapkanKanalAiDariGambarLurus(
+  gambarLurus: GambarMentahRgba,
+  semuaTitikBulatan: Array<{ pusat: Titik; radius: number }>,
+): { channelTinta: Uint8Array; grayData: Uint8Array } {
+  const { lebar, tinggi, data } = gambarLurus;
+  const jumlahPiksel = lebar * tinggi;
+  const grayData = new Uint8Array(jumlahPiksel);
+  for (let i = 0, p = 0; i < jumlahPiksel; i++, p += 4) {
+    grayData[i] = Math.round(
+      data[p] * 0.299 + data[p + 1] * 0.587 + data[p + 2] * 0.114,
+    );
+  }
+  const rgbaBytes = new Uint8Array(
+    data.buffer,
+    data.byteOffset,
+    data.byteLength,
+  );
+  const { data: channelTinta } = buatChannelTintaAdaptif(
+    rgbaBytes,
+    grayData,
+    lebar,
+    tinggi,
+    semuaTitikBulatan,
+  );
+  return { channelTinta, grayData };
+}
+
 function hitungLatarLokal(
   chData: Uint8Array,
   lebar: number,

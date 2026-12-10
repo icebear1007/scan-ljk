@@ -112,6 +112,8 @@ export interface HasilBacaLJK {
   statusPerNomor: StatusJawaban[];
   ringkasanNilai?: RingkasanPenilaian;
   gambarLurus?: GambarMentahRgba;
+  /** Jumlah soal ragu/terlewat yang berhasil diperjelas oleh model AI Tiny-CNN offline. */
+  jumlahDiselesaikanAi?: number;
   waktuProsesMs: number;
 }
 

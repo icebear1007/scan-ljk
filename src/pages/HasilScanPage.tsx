@@ -399,6 +399,13 @@ export function HasilScanPage({
                 Dirapikan AI Template
               </p>
             ) : null}
+            {hasilBacaBaru?.jumlahDiselesaikanAi &&
+            hasilBacaBaru.jumlahDiselesaikanAi > 0 ? (
+              <p className="mt-1 inline-flex items-center gap-1 rounded-lg bg-indigo-50 px-2 py-0.5 font-bold text-indigo-800">
+                <Sparkles className="h-3 w-3" aria-hidden="true" />
+                {hasilBacaBaru.jumlahDiselesaikanAi} nomor diperjelas AI Offline
+              </p>
+            ) : null}
             {nomorDikoreksi.size > 0 ? (
               <p className="mt-1 inline-flex items-center gap-1 rounded-lg bg-blue-50 px-2 py-0.5 font-bold text-blue-900">
                 <Pencil className="h-3 w-3" aria-hidden="true" />
