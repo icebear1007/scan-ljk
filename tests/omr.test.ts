@@ -893,4 +893,113 @@ describe('Mesin Pembaca OpenCV.js (Alur Penuh)', () => {
       lembar.delete();
     }
   });
+
+  it('membaca 40 soal LJK biru yang dilingkari tipis (pulpen hitam, pulpen biru, pensil 2B, lonjong, dan menyerempet sebelah) dengan nol ragu palsu', () => {
+    const templateBiru40: TemplateLJK = {
+      id: 'uji-biru-lingkar-40',
+      nama: 'Uji LJK Biru 40 Soal Dilingkari',
+      jumlahSoal: 40,
+      jumlahPilihan: 4,
+      ukuranStandar: { lebar: 1414, tinggi: 982 },
+      jenisPenanda: 'tepi-kertas',
+      blokJawaban: Array.from({ length: 4 }, (_, blk) => ({
+        nomorAwal: blk * 10 + 1,
+        jumlahNomor: 10,
+        titikBulatanPertama: { x: 80 + blk * 220, y: 520 },
+        titikBulatanTerakhir: { x: 185 + blk * 220, y: 880 },
+        jumlahPilihan: 4,
+        radiusBulatan: 8,
+      })),
+      tanggalDibuat: '2026-12-10T00:00:00.000Z',
+      tanggalDiubah: '2026-12-10T00:00:00.000Z',
+    };
+
+    const posisi = hitungPosisiSemuaSoal(templateBiru40);
+    const kunci = Array.from({ length: 40 }, (_, i) => ['A', 'B', 'C', 'D'][i % 4]);
+
+    const lembar = new cv.Mat(982, 1414, cv.CV_8UC4, new cv.Scalar(246, 248, 250, 255));
+    try {
+      // Cetak formulir LJK biru/cyan
+      for (const soal of posisi) {
+        for (const pil of soal.pilihan) {
+          const pt = new cv.Point(Math.round(pil.pusat.x), Math.round(pil.pusat.y));
+          cv.circle(lembar, pt, 8, new cv.Scalar(118, 172, 198, 255), 2, cv.LINE_AA);
+          cv.putText(
+            lembar,
+            pil.label,
+            new cv.Point(pt.x - 4, pt.y + 4),
+            cv.FONT_HERSHEY_SIMPLEX,
+            0.38,
+            new cv.Scalar(118, 172, 198, 255),
+            1,
+            cv.LINE_AA,
+          );
+        }
+      }
+
+      // Isi 38 soal dengan variasi nyata siswa (sisakan no 39-40 kosong):
+      // - 1..8: dilingkari tipis pulpen hitam (tebal 1 px, radius 11)
+      // - 9..16: dilingkari pulpen biru terkena lampu (RGB 72, 98, 192 — sebelumnya hilang oleh dropout biru!)
+      // - 17..24: dilingkari tipis pensil 2B (abu-abu 145..160)
+      // - 25..31: lingkaran tangan lonjong & agak geser 2-3 px
+      // - 32..38: lingkaran lebar yang sedikit menyerempet tepi luar pilihan sebelah
+      for (let i = 0; i < 38; i++) {
+        const idxPil = i % 4;
+        const p = posisi[i].pilihan[idxPil].pusat;
+        const cx = Math.round(p.x);
+        const cy = Math.round(p.y);
+
+        if (i < 8) {
+          cv.circle(lembar, new cv.Point(cx, cy), 11, new cv.Scalar(38, 38, 42, 255), 1, cv.LINE_AA);
+        } else if (i < 16) {
+          cv.circle(lembar, new cv.Point(cx, cy), 11, new cv.Scalar(72, 98, 192, 255), 2, cv.LINE_AA);
+        } else if (i < 24) {
+          cv.circle(lembar, new cv.Point(cx, cy), 11, new cv.Scalar(148, 150, 154, 255), 2, cv.LINE_AA);
+        } else if (i < 31) {
+          cv.ellipse(
+            lembar,
+            new cv.Point(cx + 2, cy - 2),
+            new cv.Size(12, 10),
+            12,
+            0,
+            360,
+            new cv.Scalar(42, 42, 46, 255),
+            2,
+            cv.LINE_AA,
+          );
+        } else {
+          // Lingkaran lebar (radius 13) + sedikit geser ke kanan/kiri menuju tetangga
+          const arah = idxPil < 3 ? 3 : -3;
+          cv.circle(lembar, new cv.Point(cx + arah, cy), 13, new cv.Scalar(35, 35, 40, 255), 2, cv.LINE_AA);
+        }
+      }
+
+      // Gunakan PENGATURAN_AWAL (ambang standar 0.45 — bahkan tanpa harus menyalakan Peka Pensil 2B)
+      const hasil = bacaLjkDenganOpenCv(
+        cv,
+        { lebar: 1414, tinggi: 982, data: new Uint8ClampedArray(lembar.data) },
+        {
+          template: templateBiru40,
+          pengaturan: PENGATURAN_AWAL,
+          kunciJawaban: kunci,
+          tanpaKoreksiSudut: true,
+          sertakanGambarLurus: false,
+        },
+      );
+
+      assert.equal(hasil.berhasil, true);
+      const jumlahRagu = hasil.hasilPerNomor.filter((h) => h.statusMentah === 'ragu').length;
+      assert.equal(
+        jumlahRagu,
+        0,
+        `Tidak boleh ada soal ragu palsu dari 38 jawaban dilingkari, ditemukan ${jumlahRagu} ragu`,
+      );
+      assert.equal(hasil.ringkasanNilai?.benar, 38);
+      assert.equal(hasil.ringkasanNilai?.kosong, 2);
+      assert.equal(hasil.statusPerNomor[38], 'kosong');
+      assert.equal(hasil.statusPerNomor[39], 'kosong');
+    } finally {
+      lembar.delete();
+    }
+  });
 });

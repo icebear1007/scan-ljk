@@ -641,10 +641,17 @@ function buatChannelTintaAdaptif(
       kanalDrop = g;
     }
 
-    // Proteksi pulpen gelap (mis. pulpen biru tua di atas LJK biru muda):
-    // jika piksel benar-benar gelap (min < 65 & gray < 115), pertahankan gelapnya.
-    if (min < 65 && gray < 115) {
-      out[i] = Math.min(kanalDrop, gray + 25);
+    // Proteksi pulpen gelap & pulpen biru tua di atas LJK biru muda/cyan:
+    // Tinta cetak LJK biru/cyan selalu memiliki kanal Hijau terang (G > 145) dan gray > 145,
+    // sedangkan pulpen hitam/biru tua memiliki R & G jauh lebih gelap walau terkena lampu/senter.
+    const adalahTintaPulpenGelap =
+      warnaFormulir === 'biru-cyan'
+        ? (min < 65 && gray < 120) ||
+          (min < 95 && gray < 142 && (g < 138 || b - g >= 28))
+        : min < 65 && gray < 115;
+
+    if (adalahTintaPulpenGelap) {
+      out[i] = Math.min(kanalDrop, Math.round(gray * 0.92 + 8));
     } else {
       out[i] = kanalDrop;
     }
@@ -745,10 +752,12 @@ function ukurKegelapanSatuBulatan(
 }
 
 /**
- * Mengukur kegelapan 2 zona untuk setiap pilihan jawaban:
- * - `isi` (zona inti 0..rInti): menangkap bulatan yang dihitamkan, disilang (X), atau dicentang.
- * - `cincin` (zona lingkar rInti..rLingkar): menangkap jawaban yang dilingkari (hollow circle)
- *   maupun bulatan yang sedikit bergeser beberapa piksel dari pusat template.
+ * Mengukur kegelapan 2 zona + sebaran 8 sektor sudut untuk setiap pilihan jawaban:
+ * - `isi` & `gelapPuncakInti` (zona inti 0..rInti): menangkap bulatan yang dihitamkan,
+ *   disilang (X), atau dicentang tanpa terencerkan kertas putih di luar bulatan.
+ * - `cincin`, `sektorLingkar`, & `skorSektorLingkar` (zona lingkar rInti..rLingkar dibagi
+ *   8 sektor 45°): menangkap lingkaran pulpen tipis maupun pensil 2B secara akurat sekaligus
+ *   mengabaikan senggolan 1 sisi dari lingkaran pilihan sebelah.
  */
 function ukurIsiDanCincinPilihan(
   chData: Uint8Array,
@@ -758,7 +767,14 @@ function ukurIsiDanCincinPilihan(
   radius: number,
   jarakX?: number,
   jarakY?: number,
-): { isi: number; cincin: number; cakupanInti: number } {
+): {
+  isi: number;
+  cincin: number;
+  cakupanInti: number;
+  gelapPuncakInti: number;
+  sektorLingkar: number;
+  skorSektorLingkar: number;
+} {
   const cx = Math.round(pusat.x);
   const cy = Math.round(pusat.y);
 
@@ -768,16 +784,16 @@ function ukurIsiDanCincinPilihan(
   );
   const batasSel = Math.max(radius * 1.15, spasiMin * 0.44);
 
+  // Jaga rInti tetap di dalam bulatan asli agar tidak terencerkan kertas putih sekitar,
+  // namun tetap mendukung template ber-radius kecil (<= 6 px) dengan spasi lebar.
+  const targetInti = radius <= 6 ? radius * 1.35 : radius * 0.84;
   const rInti = Math.max(
     2.2,
-    Math.min(
-      batasSel * 0.62,
-      Math.max(radius * 0.7, Math.min(batasSel * 0.58, radius * 1.4)),
-    ),
+    Math.min(batasSel * 0.6, Math.max(radius * 0.7, targetInti)),
   );
   const rLingkar = Math.max(
-    rInti + 2.5,
-    Math.min(batasSel * 1.05, Math.max(radius * 1.25, batasSel * 0.96)),
+    rInti + 3.0,
+    Math.min(batasSel * 1.08, Math.max(radius * 1.35, batasSel * 0.98)),
   );
 
   const jangkauanLatar = Math.max(14, Math.round(rLingkar * 2.4));
@@ -802,8 +818,16 @@ function ukurIsiDanCincinPilihan(
   let sumInti = 0;
   let cntInti = 0;
   let cntTerarsirInti = 0;
+  // Histogram 16-bin untuk persentil ke-75 kegelapan inti (membedakan tinta nyata vs arsiran samar)
+  const histInti = new Uint16Array(16);
+
   let sumCincin = 0;
   let cntCincin = 0;
+  // 8 sektor sudut (masing-masing 45°): simpan 2 piksel tergelap per sektor agar tahan derau 1 piksel
+  const top1Sektor = new Float32Array(8);
+  const top2Sektor = new Float32Array(8);
+
+  const duaPi = Math.PI * 2;
 
   for (let y = y0; y <= y1; y++) {
     const dy = y - pusat.y;
@@ -820,18 +844,62 @@ function ukurIsiDanCincinPilihan(
         sumInti += d;
         cntInti++;
         if (selisih > 16) cntTerarsirInti++;
+        const bin = Math.min(15, Math.floor(d * 15.999));
+        histInti[bin]++;
       } else {
         sumCincin += d;
         cntCincin++;
+        if (d > 0) {
+          const sudut = Math.atan2(dy, dx) + Math.PI;
+          const sIdx = Math.floor((sudut / duaPi) * 8) & 7;
+          if (d >= top1Sektor[sIdx]) {
+            top2Sektor[sIdx] = top1Sektor[sIdx];
+            top1Sektor[sIdx] = d;
+          } else if (d > top2Sektor[sIdx]) {
+            top2Sektor[sIdx] = d;
+          }
+        }
       }
     }
   }
+
+  // Hitung persentil ke-75 kegelapan inti dari histogram 16-bin
+  let gelapPuncakInti = 0;
+  if (cntInti > 0) {
+    const targetP75 = Math.floor(cntInti * 0.75);
+    let kum = 0;
+    for (let b = 0; b < 16; b++) {
+      kum += histInti[b];
+      if (kum >= targetP75) {
+        gelapPuncakInti = (b + 0.5) / 16;
+        break;
+      }
+    }
+  }
+
+  // Hitung jumlah sektor gelap & rata-rata 5 sektor tergelap (225° busur):
+  // lingkaran penuh/lonjong kena 5-8 sektor, sedangkan senggolan pilihan sebelah hanya 1-2 sektor.
+  const urutSektor = Array.from(top2Sektor).sort((a, b) => b - a);
+  let sektorLingkar = 0;
+  for (let s = 0; s < 8; s++) {
+    if (top2Sektor[s] >= 0.26) sektorLingkar++;
+  }
+  const skorSektorLingkar =
+    (urutSektor[0] +
+      urutSektor[1] +
+      urutSektor[2] +
+      urutSektor[3] +
+      urutSektor[4]) /
+    5;
 
   return {
     isi: cntInti > 0 ? Number((sumInti / cntInti).toFixed(3)) : 0,
     cincin: cntCincin > 0 ? Number((sumCincin / cntCincin).toFixed(3)) : 0,
     cakupanInti:
       cntInti > 0 ? Number((cntTerarsirInti / cntInti).toFixed(3)) : 0,
+    gelapPuncakInti: Number(gelapPuncakInti.toFixed(3)),
+    sektorLingkar,
+    skorSektorLingkar: Number(skorSektorLingkar.toFixed(3)),
   };
 }
 
@@ -1920,45 +1988,143 @@ export function bacaLjkDenganOpenCv(
         ),
       }));
 
-      // Hitung nilai dasar cincin & isi (terendah ke-2) di baris ini untuk mendeteksi
-      // jawaban yang dilingkari maupun pensil 2B mengkilap tanpa false positive di bulatan kosong.
+      // Hitung nilai dasar cincin, sektor sudut, & isi (terendah ke-2) di baris ini untuk
+      // mendeteksi jawaban dilingkari (pulpen tipis/biru maupun pensil 2B) serta pensil 2B
+      // mengkilap tanpa false positive pada bulatan kosong maupun senggolan pilihan sebelah.
       const cincinUrut = ukurBaris
         .map((u) => u.cincin)
         .sort((a, b) => a - b);
       const dasarCincin = cincinUrut.length >= 2 ? cincinUrut[1] : 0;
 
+      const sektorUrut = ukurBaris
+        .map((u) => u.skorSektorLingkar)
+        .sort((a, b) => a - b);
+      const dasarSektor = sektorUrut.length >= 2 ? sektorUrut[1] : 0;
+
       const isiUrut = ukurBaris.map((u) => u.isi).sort((a, b) => a - b);
       const dasarIsi = isiUrut.length >= 2 ? isiUrut[1] : 0;
 
-      const pengukuranMentah: Array<Omit<PengukuranBulatan, 'status'>> =
-        ukurBaris.map(({ pil, isi, cincin, cakupanInti }) => {
-          const lonjakanCincin = Math.max(0, cincin - dasarCincin);
-          const rasioCincinEfektif =
-            lonjakanCincin >= 0.14
-              ? Number(Math.min(1, lonjakanCincin * 1.35 + 0.14).toFixed(3))
-              : 0;
+      const rincianBaris = ukurBaris.map((u) => {
+        const lonjakanCincin = Math.max(0, u.cincin - dasarCincin);
+        const lonjakanSektor = Math.max(0, u.skorSektorLingkar - dasarSektor);
 
-          // Penguatan khusus pensil 2B yang memantulkan cahaya (silau lampu/senter) pada formulir
-          // cetak berwarna (mis. LJK biru/cyan): hanya aktif jika >= 72% luas inti terarsir merata
-          // DAN selisihnya jelas di atas bulatan kosong lain di baris sama (>= +0.14).
-          let isiEfektif = isi;
-          if (
-            warnaFormulir !== 'hitam' &&
-            cakupanInti >= 0.72 &&
-            isi >= 0.24 &&
-            isi - dasarIsi >= 0.14
-          ) {
-            isiEfektif = Number(Math.min(1, isi * 1.38 + 0.06).toFixed(3));
+        // Deteksi jawaban dilingkari berbasis 8 sektor sudut:
+        // - >= 5 sektor gelap: lingkaran penuh/lonjong tipis (pulpen atau pensil 2B)
+        // - 4 sektor gelap: lingkaran agak geser/terbuka sebagian
+        // - >= 3 sektor & cincin pekat: coretan tebal melingkar
+        // Senggolan tepi dari lingkaran pilihan sebelah (hanya 1-2 sektor) otomatis diabaikan!
+        let rasioCincinEfektif = 0;
+        if (
+          u.sektorLingkar >= 5 &&
+          lonjakanSektor >= 0.2 &&
+          lonjakanCincin >= 0.055
+        ) {
+          rasioCincinEfektif = Number(
+            Math.min(1, 0.24 + lonjakanSektor * 0.72 + lonjakanCincin * 1.1).toFixed(3),
+          );
+        } else if (
+          u.sektorLingkar >= 4 &&
+          lonjakanSektor >= 0.2 &&
+          lonjakanCincin >= 0.09
+        ) {
+          rasioCincinEfektif = Number(
+            Math.min(1, 0.18 + lonjakanSektor * 0.62 + lonjakanCincin * 1.15).toFixed(3),
+          );
+        } else if (u.sektorLingkar >= 3 && lonjakanCincin >= 0.14) {
+          rasioCincinEfektif = Number(
+            Math.min(1, lonjakanCincin * 1.55 + 0.16).toFixed(3),
+          );
+        }
+
+        // Penguatan khusus pensil 2B yang memantulkan cahaya (silau lampu/senter) maupun
+        // coretan pulpen silang (X)/centang tegas di dalam inti:
+        let isiEfektif = u.isi;
+        if (
+          warnaFormulir !== 'hitam' &&
+          u.cakupanInti >= 0.7 &&
+          u.isi >= 0.24 &&
+          u.isi - dasarIsi >= 0.14
+        ) {
+          isiEfektif = Number(Math.min(1, u.isi * 1.38 + 0.06).toFixed(3));
+        } else if (
+          u.gelapPuncakInti >= 0.56 &&
+          u.isi >= 0.24 &&
+          u.isi - dasarIsi >= 0.15
+        ) {
+          isiEfektif = Number(
+            Math.max(isiEfektif, Math.min(1, u.isi * 1.35 + 0.14)).toFixed(3),
+          );
+        }
+
+        return {
+          u,
+          lonjakanSektor,
+          isiEfektif,
+          rasioCincinEfektif,
+          rasioGelap: Math.max(isiEfektif, rasioCincinEfektif),
+        };
+      });
+
+      // Penyelarasan relatif satu baris ("hitam/dilingkari sendirian"):
+      // 1) Jika tepat 1 pilihan sudah sangat pekat (>= 0.58) dan pilihan lain hanya sedikit
+      //    tersenggol di ring luar (intinya tetap bersih), redam efek senggolan luarnya.
+      // 2) Jika tepat 1 pilihan mencolok sendiri di zona nanggung (0.30..ambangTerisi) dengan
+      //    tinta nyata/lingkaran utuh sementara semua pilihan lain bersih seragam (tanpa bekas
+      //    hapus), naikkan ke zona terisi agar tidak memicu 'ragu' palsu.
+      const indeksUrut = rincianBaris
+        .map((_, idx) => idx)
+        .sort((a, b) => rincianBaris[b].rasioGelap - rincianBaris[a].rasioGelap);
+
+      if (indeksUrut.length >= 2) {
+        const idx1 = indeksUrut[0];
+        const idx2 = indeksUrut[1];
+        const v1 = rincianBaris[idx1].rasioGelap;
+        const v2 = rincianBaris[idx2].rasioGelap;
+        const dasarRow =
+          indeksUrut.length >= 3
+            ? rincianBaris[indeksUrut[indeksUrut.length - 2]].rasioGelap
+            : 0;
+
+        if (v1 >= 0.58) {
+          for (let i = 0; i < rincianBaris.length; i++) {
+            if (i === idx1) continue;
+            const r = rincianBaris[i];
+            if (
+              r.rasioCincinEfektif > r.isiEfektif &&
+              r.isiEfektif < pengaturan.ambangKosong - 0.02 &&
+              r.u.sektorLingkar < 5 &&
+              v1 - r.rasioGelap >= 0.25
+            ) {
+              r.rasioGelap = r.isiEfektif;
+            }
           }
+        } else if (
+          v1 >= 0.3 &&
+          v1 < pengaturan.ambangTerisi &&
+          v1 - v2 >= 0.17 &&
+          v2 < pengaturan.ambangKosong &&
+          v2 - dasarRow <= 0.07
+        ) {
+          const pemenang = rincianBaris[idx1];
+          const buktiTintaNyata =
+            (pemenang.u.sektorLingkar >= 5 && pemenang.lonjakanSektor >= 0.2) ||
+            pemenang.u.gelapPuncakInti >= 0.56 ||
+            (warnaFormulir !== 'hitam' && pemenang.u.cakupanInti >= 0.72);
+          if (buktiTintaNyata) {
+            pemenang.rasioGelap = Number(
+              Math.max(v1, pengaturan.ambangTerisi + 0.06).toFixed(3),
+            );
+          }
+        }
+      }
 
-          const rasioGelap = Math.max(isiEfektif, rasioCincinEfektif);
-          return {
-            label: pil.label,
-            pusat: pil.pusat,
-            radius: pil.radius,
-            rasioGelap,
-          };
-        });
+      const pengukuranMentah: Array<Omit<PengukuranBulatan, 'status'>> =
+        rincianBaris.map(({ u, rasioGelap }) => ({
+          label: u.pil.label,
+          pusat: u.pil.pusat,
+          radius: u.pil.radius,
+          rasioGelap,
+        }));
 
       // 6. Putuskan jawaban per nomor relatif terhadap baris yang sama
       hasilPerNomor.push(
