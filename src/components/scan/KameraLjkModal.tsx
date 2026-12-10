@@ -16,12 +16,14 @@ import type { GambarMentahRgba } from '../../omr/types.ts';
 import type { TemplateLJK } from '../../types/ljk.ts';
 
 export interface HasilJepretKamera {
-  /** Foto yang sudah dipotong ke bingkai panduan (tanpa auto-kontras). */
+  /** Foto yang ditangkap (frame penuh saat mode AI Template, atau dipotong bingkai saat buat template baru). */
   rgbaAsli: GambarMentahRgba;
-  /** Foto yang sudah dipotong & ditingkatkan kontras + normalisasi cahaya. */
+  /** Foto yang sudah ditingkatkan kontras + normalisasi cahaya. */
   rgbaKontras: GambarMentahRgba;
   /** Apakah auto-kontras diaktifkan saat menjepret. */
   pakaiAutoKontras: boolean;
+  /** True jika kamera menangkap frame penuh agar AI meluruskan LJK bebas terhadap contoh template. */
+  framePenuh: boolean;
 }
 
 interface KameraLjkModalProps {
@@ -60,11 +62,14 @@ export function KameraLjkModal({
   const streamRef = useRef<MediaStream | null>(null);
   const judulId = useId();
 
+  // Mode AI Template aktif otomatis bila template sudah memiliki foto contoh
+  const pakaiAiTemplate = Boolean(template?.gambarContoh);
+
   // Flashlight Always-On secara default sesuai permintaan pengguna
   const [senterAktif, setSenterAktif] = useState(true);
   const [senterDidukung, setSenterDidukung] = useState<boolean | null>(null);
   const [autoKontras, setAutoKontras] = useState(true);
-  const [tampilkanLayout, setTampilkanLayout] = useState(true);
+  const [tampilkanLayout, setTampilkanLayout] = useState(!pakaiAiTemplate);
   const [orientasiTanpaTemplate, setOrientasiTanpaTemplate] = useState<
     'mendatar' | 'tegak'
   >('mendatar');
@@ -337,52 +342,60 @@ export function KameraLjkModal({
       const vw = video.videoWidth;
       const vh = video.videoHeight;
 
-      const videoRect = video.getBoundingClientRect();
-      const guideRect = bingkaiEl.getBoundingClientRect();
+      let sx = 0;
+      let sy = 0;
+      let sw = vw;
+      let sh = vh;
 
-      // Hitung kotak tampil video asli di dalam elemen <video class="object-contain">
-      const rasioVideo = vw / vh;
-      const rasioElem = videoRect.width / Math.max(1, videoRect.height);
-      let renderW: number;
-      let renderH: number;
-      let renderLeft: number;
-      let renderTop: number;
+      // Saat membuat template baru (belum ada contoh AI), potong mengikuti bingkai panduan.
+      // Saat scan memakai template yang sudah punya contoh, tangkap FRAME PENUH agar
+      // pengguna bisa memotret santai tanpa harus pas bingkai dan AI merapikan bentuknya otomatis.
+      if (!pakaiAiTemplate) {
+        const videoRect = video.getBoundingClientRect();
+        const guideRect = bingkaiEl.getBoundingClientRect();
 
-      if (rasioVideo > rasioElem) {
-        renderW = videoRect.width;
-        renderH = videoRect.width / rasioVideo;
-        renderLeft = videoRect.left;
-        renderTop = videoRect.top + (videoRect.height - renderH) / 2;
-      } else {
-        renderH = videoRect.height;
-        renderW = videoRect.height * rasioVideo;
-        renderTop = videoRect.top;
-        renderLeft = videoRect.left + (videoRect.width - renderW) / 2;
-      }
+        // Hitung kotak tampil video asli di dalam elemen <video class="object-contain">
+        const rasioVideo = vw / vh;
+        const rasioElem = videoRect.width / Math.max(1, videoRect.height);
+        let renderW: number;
+        let renderH: number;
+        let renderLeft: number;
+        let renderTop: number;
 
-      // Petakan bingkai panduan dari koordinat layar ke piksel sensor kamera asli
-      const skalaX = vw / Math.max(1, renderW);
-      const skalaY = vh / Math.max(1, renderH);
+        if (rasioVideo > rasioElem) {
+          renderW = videoRect.width;
+          renderH = videoRect.width / rasioVideo;
+          renderLeft = videoRect.left;
+          renderTop = videoRect.top + (videoRect.height - renderH) / 2;
+        } else {
+          renderH = videoRect.height;
+          renderW = videoRect.height * rasioVideo;
+          renderTop = videoRect.top;
+          renderLeft = videoRect.left + (videoRect.width - renderW) / 2;
+        }
 
-      let sx = (guideRect.left - renderLeft) * skalaX;
-      let sy = (guideRect.top - renderTop) * skalaY;
-      let sw = guideRect.width * skalaX;
-      let sh = guideRect.height * skalaY;
+        // Petakan bingkai panduan dari koordinat layar ke piksel sensor kamera asli
+        const skalaX = vw / Math.max(1, renderW);
+        const skalaY = vh / Math.max(1, renderH);
 
-      // Tambah margin tipis 2,5% di luar bingkai panduan agar tepi LJK tidak terpotong
-      // dan penyelarasan jangkar ORB memiliki konteks tepi yang utuh
-      const bleedX = sw * 0.025;
-      const bleedY = sh * 0.025;
-      sx = Math.max(0, Math.round(sx - bleedX));
-      sy = Math.max(0, Math.round(sy - bleedY));
-      sw = Math.min(vw - sx, Math.round(sw + bleedX * 2));
-      sh = Math.min(vh - sy, Math.round(sh + bleedY * 2));
+        sx = (guideRect.left - renderLeft) * skalaX;
+        sy = (guideRect.top - renderTop) * skalaY;
+        sw = guideRect.width * skalaX;
+        sh = guideRect.height * skalaY;
 
-      if (sw < 100 || sh < 100) {
-        sx = 0;
-        sy = 0;
-        sw = vw;
-        sh = vh;
+        const bleedX = sw * 0.025;
+        const bleedY = sh * 0.025;
+        sx = Math.max(0, Math.round(sx - bleedX));
+        sy = Math.max(0, Math.round(sy - bleedY));
+        sw = Math.min(vw - sx, Math.round(sw + bleedX * 2));
+        sh = Math.min(vh - sy, Math.round(sh + bleedY * 2));
+
+        if (sw < 100 || sh < 100) {
+          sx = 0;
+          sy = 0;
+          sw = vw;
+          sh = vh;
+        }
       }
 
       // Skalakan sisi terpanjang maks 1600 px agar tajam namun cepat di HP
@@ -418,6 +431,7 @@ export function KameraLjkModal({
         rgbaAsli,
         rgbaKontras,
         pakaiAutoKontras: autoKontras,
+        framePenuh: pakaiAiTemplate,
       });
     } catch (err) {
       setGalatKamera(
@@ -438,15 +452,25 @@ export function KameraLjkModal({
       {/* Bilah Atas: Judul, Senter Always-On, Auto-Kontras, Tutup */}
       <header className="flex shrink-0 items-center justify-between gap-2 bg-slate-950/90 px-3 py-2.5 text-white border-b border-slate-800">
         <div className="min-w-0 flex-1">
-          <h1 id={judulId} className="truncate text-sm font-bold text-white">
-            {judul}
-          </h1>
+          <div className="flex items-center gap-1.5">
+            <h1 id={judulId} className="truncate text-sm font-bold text-white">
+              {judul}
+            </h1>
+            {pakaiAiTemplate ? (
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-300 border border-emerald-400/40">
+                <Sparkles className="h-3 w-3" aria-hidden="true" />
+                AI Template
+              </span>
+            ) : null}
+          </div>
           <p className="truncate text-[11px] text-slate-300">
-            {senterAktif && senterDidukung !== false
-              ? 'Jika pensil 2B mengkilap kena senter, miringkan HP ~10° atau matikan senter'
-              : template
-                ? 'Paskan LJK & kotak jawaban pada garis hijau'
-                : 'Paskan keempat tepi kertas di dalam bingkai'}
+            {pakaiAiTemplate
+              ? 'Foto santai tidak perlu pas bingkai — asal seluruh LJK masuk layar, AI merapikan otomatis'
+              : senterAktif && senterDidukung !== false
+                ? 'Jika pensil 2B mengkilap kena senter, miringkan HP ~10° atau matikan senter'
+                : template
+                  ? 'Paskan LJK & kotak jawaban pada garis hijau'
+                  : 'Paskan keempat tepi kertas di dalam bingkai'}
           </p>
         </div>
 
@@ -534,9 +558,15 @@ export function KameraLjkModal({
               style={{
                 width: `${ukuranBingkai.lebar}px`,
                 height: `${ukuranBingkai.tinggi}px`,
-                boxShadow: '0 0 0 9999px rgba(2, 6, 23, 0.56)',
+                boxShadow: pakaiAiTemplate
+                  ? '0 0 0 9999px rgba(2, 6, 23, 0.22)'
+                  : '0 0 0 9999px rgba(2, 6, 23, 0.56)',
               }}
-              className="relative rounded-md border-2 border-emerald-400/90"
+              className={`relative rounded-md border-2 ${
+                pakaiAiTemplate
+                  ? 'border-dashed border-emerald-300/65'
+                  : 'border-emerald-400/90'
+              }`}
             >
               {/* 4 Siku Pojok Hijau Terang */}
               <span className="absolute -left-0.5 -top-0.5 h-7 w-7 border-l-4 border-t-4 border-emerald-400 rounded-tl-md" />

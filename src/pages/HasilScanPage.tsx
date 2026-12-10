@@ -6,6 +6,7 @@ import {
   Pencil,
   RotateCcw,
   Save,
+  Sparkles,
   User,
 } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
@@ -392,6 +393,12 @@ export function HasilScanPage({
           <div className="text-right text-xs text-slate-700">
             <p className="font-bold text-slate-900">{ujian.nama}</p>
             <p>{ujian.kunciJawaban.length} soal</p>
+            {hasilBacaBaru?.metodeDeteksi === 'ai-template' ? (
+              <p className="mt-1 inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2 py-0.5 font-bold text-emerald-800">
+                <Sparkles className="h-3 w-3" aria-hidden="true" />
+                Dirapikan AI Template
+              </p>
+            ) : null}
             {nomorDikoreksi.size > 0 ? (
               <p className="mt-1 inline-flex items-center gap-1 rounded-lg bg-blue-50 px-2 py-0.5 font-bold text-blue-900">
                 <Pencil className="h-3 w-3" aria-hidden="true" />

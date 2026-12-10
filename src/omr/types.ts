@@ -18,6 +18,7 @@ export type MetodeDeteksiKertas =
   | 'manual'
   | 'langsung'
   | 'jangkar-template'
+  | 'ai-template'
   | 'gagal';
 
 export type StatusBulatan = 'terisi' | 'kosong' | 'ragu';
@@ -123,6 +124,13 @@ export interface OpsiBacaLJK {
   tanpaKoreksiSudut?: boolean;
   /** Gambar contoh kosong milik template (sudah lurus) untuk penyelarasan jangkar otomatis tanpa kotak hitam. */
   gambarAcuan?: GambarMentahRgba;
+  /** Hasil homografi prakomputasi dari model AI XFeat on-device (diisi otomatis oleh Web Worker). */
+  hasilSelarasAi?: {
+    homografi: Float64Array;
+    sudutDiFoto: EmpatSudut;
+    jumlahInlier: number;
+    kemiringanDerajat: number;
+  };
   /** Jika true (bawaan true saat memakai kamera built-in), lakukan normalisasi cahaya & auto-kontras dokumen. */
   tingkatkanKontras?: boolean;
   sertakanGambarLurus?: boolean;

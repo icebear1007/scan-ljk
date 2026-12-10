@@ -10,7 +10,14 @@ import {
   Sparkles,
   Upload,
 } from 'lucide-react';
-import { useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+} from 'react';
 import {
   KameraLjkModal,
   type HasilJepretKamera,
@@ -27,6 +34,7 @@ import {
   bacaLjkDiWorker,
   buatContohLjkDiWorker,
   deteksiKertasDiWorker,
+  siapkanMesinPembaca,
   ubahFileGambarKeRgba,
   ubahRgbaKeDataUrl,
   ubahRgbaKeJpegBlob,
@@ -41,6 +49,7 @@ import { PENGATURAN_AWAL, type SesiScan, type TemplateLJK, type Ujian } from '..
 type ModePosisiScan = 'langsung' | 'otomatis' | 'manual';
 
 const KUNCI_MODE_POSISI = 'koreksi-ljk:mode-posisi-scan';
+const KUNCI_SCAN_CEPAT = 'koreksi-ljk:scan-cepat';
 
 function muatModePosisiAwal(): ModePosisiScan {
   try {
@@ -55,7 +64,18 @@ function muatModePosisiAwal(): ModePosisiScan {
   } catch {
     // Abaikan jika localStorage tidak tersedia
   }
-  return 'langsung';
+  return 'otomatis';
+}
+
+function muatScanCepatAwal(): boolean {
+  try {
+    const tersimpan = window.localStorage.getItem(KUNCI_SCAN_CEPAT);
+    if (tersimpan === '0') return false;
+    if (tersimpan === '1') return true;
+  } catch {
+    // Abaikan jika localStorage tidak tersedia
+  }
+  return true;
 }
 
 function buatSudutPenuhFoto(lebar: number, tinggi: number): EmpatSudut {
@@ -154,6 +174,7 @@ export function ScanPage({
 
   const [kameraTerbuka, setKameraTerbuka] = useState(false);
   const [modePosisi, setModePosisi] = useState<ModePosisiScan>(muatModePosisiAwal);
+  const [scanCepat, setScanCepat] = useState<boolean>(muatScanCepatAwal);
   const [fotoDipilih, setFotoDipilih] = useState<{
     rgbaAsli: GambarMentahRgba;
     rgbaKontras: GambarMentahRgba;
@@ -168,10 +189,26 @@ export function ScanPage({
 
   const inputGaleriRef = useRef<HTMLInputElement>(null);
 
+  // Hangatkan OpenCV + model AI XFeat on-device sejak layar Scan dibuka agar jepret pertama langsung cepat
+  useEffect(() => {
+    void siapkanMesinPembaca().catch(() => {
+      // Abaikan jika perangkat sedang memuat ulang
+    });
+  }, []);
+
   const simpanModePosisi = (modeBaru: ModePosisiScan) => {
     setModePosisi(modeBaru);
     try {
       window.localStorage.setItem(KUNCI_MODE_POSISI, modeBaru);
+    } catch {
+      // Abaikan
+    }
+  };
+
+  const ubahScanCepat = (aktif: boolean) => {
+    setScanCepat(aktif);
+    try {
+      window.localStorage.setItem(KUNCI_SCAN_CEPAT, aktif ? '1' : '0');
     } catch {
       // Abaikan
     }
@@ -226,9 +263,96 @@ export function ScanPage({
     });
   };
 
+  const jalankanBacaRgba = async (
+    gambarUntukBaca: GambarMentahRgba,
+    opsiBaca: {
+      modeEfektif: ModePosisiScan;
+      sudutManual?: EmpatSudut;
+      dariSimulasi?: boolean;
+    },
+  ): Promise<boolean> => {
+    setSedangMembaca(true);
+    setGalatBaca(null);
+
+    try {
+      // Siapkan gambar acuan template (jika ada) untuk penyelarasan AI XFeat on-device
+      let gambarAcuan: GambarMentahRgba | undefined;
+      if (
+        !opsiBaca.dariSimulasi &&
+        opsiBaca.modeEfektif !== 'manual' &&
+        templateUntukKamera.gambarContoh
+      ) {
+        try {
+          gambarAcuan = await ubahFileGambarKeRgba(
+            templateUntukKamera.gambarContoh,
+            1600,
+          );
+        } catch {
+          // Lanjut tanpa gambar acuan jika gagal decode
+        }
+      }
+
+      const hasilBaca = await bacaLjkDiWorker(gambarUntukBaca, {
+        template: ujian.salinanTemplate,
+        pengaturan,
+        kunciJawaban: ujian.kunciJawaban,
+        ...(opsiBaca.modeEfektif === 'langsung'
+          ? { tanpaKoreksiSudut: true }
+          : {}),
+        ...(opsiBaca.modeEfektif === 'manual' && opsiBaca.sudutManual
+          ? { sudutManual: opsiBaca.sudutManual }
+          : {}),
+        ...(gambarAcuan ? { gambarAcuan } : {}),
+        sertakanGambarLurus: true,
+      });
+
+      // PRD Layar 5: Jangan pernah menampilkan nilai dari hasil yang gagal dibaca
+      if (!hasilBaca.berhasil) {
+        setGalatBaca(
+          hasilBaca.peringatan[0]?.pesan ||
+            'Kertas LJK belum terdeteksi. Pastikan seluruh kertas terlihat jelas, lalu foto ulang atau atur 4 sudut manual.',
+        );
+        return false;
+      }
+
+      const fotoLurusBlob = hasilBaca.gambarLurus
+        ? await ubahRgbaKeJpegBlob(hasilBaca.gambarLurus, 0.82)
+        : undefined;
+
+      onHasilSiap({ hasilBaca, fotoLurusBlob });
+      return true;
+    } catch (err) {
+      setGalatBaca(
+        err instanceof Error
+          ? err.message
+          : 'Gagal membaca LJK. Mohon foto ulang.',
+      );
+      return false;
+    } finally {
+      setSedangMembaca(false);
+    }
+  };
+
   const handleTangkapKamera = async (hasil: HasilJepretKamera) => {
     setGalatBaca(null);
-    simpanModePosisi('langsung');
+    const modeTarget: ModePosisiScan = hasil.framePenuh
+      ? 'otomatis'
+      : 'langsung';
+    simpanModePosisi(modeTarget);
+
+    // Mode Scan Cepat: langsung rapikan pakai AI Template & baca tanpa berhenti di layar pratinjau
+    if (scanCepat) {
+      const gambarUntukBaca = hasil.pakaiAutoKontras
+        ? hasil.rgbaKontras
+        : hasil.rgbaAsli;
+      const sukses = await jalankanBacaRgba(gambarUntukBaca, {
+        modeEfektif: modeTarget,
+        dariSimulasi: false,
+      });
+      if (sukses) return;
+      // Jika gagal deteksi, tampilkan pratinjau agar pengguna bisa foto ulang atau atur 4 sudut manual
+    }
+
     await siapkanPratinjauFoto(hasil.rgbaAsli, {
       rgbaKontrasSudahAda: hasil.rgbaKontras,
       pakaiAutoKontras: hasil.pakaiAutoKontras,
@@ -354,70 +478,20 @@ export function ScanPage({
 
   const handlePakaiFotoIni = async () => {
     if (!fotoDipilih) return;
-    setSedangMembaca(true);
-    setGalatBaca(null);
+    const modeEfektif: ModePosisiScan = fotoDipilih.dariSimulasi
+      ? 'otomatis'
+      : modePosisi;
+    const gambarUntukBaca = fotoDipilih.pakaiAutoKontras
+      ? fotoDipilih.rgbaKontras
+      : fotoDipilih.rgbaAsli;
 
-    try {
-      const modeEfektif: ModePosisiScan = fotoDipilih.dariSimulasi
-        ? 'otomatis'
-        : modePosisi;
-      const gambarUntukBaca = fotoDipilih.pakaiAutoKontras
-        ? fotoDipilih.rgbaKontras
-        : fotoDipilih.rgbaAsli;
-
-      // Siapkan gambar acuan template (jika ada) untuk penyelarasan otomatis tanpa kotak hitam
-      let gambarAcuan: GambarMentahRgba | undefined;
-      if (
-        !fotoDipilih.dariSimulasi &&
-        modeEfektif !== 'manual' &&
-        templateUntukKamera.gambarContoh
-      ) {
-        try {
-          gambarAcuan = await ubahFileGambarKeRgba(
-            templateUntukKamera.gambarContoh,
-            1600,
-          );
-        } catch {
-          // Lanjut tanpa gambar acuan jika gagal decode
-        }
-      }
-
-      const hasilBaca = await bacaLjkDiWorker(gambarUntukBaca, {
-        template: ujian.salinanTemplate,
-        pengaturan,
-        kunciJawaban: ujian.kunciJawaban,
-        ...(modeEfektif === 'langsung' ? { tanpaKoreksiSudut: true } : {}),
-        ...(modeEfektif === 'manual'
-          ? { sudutManual: fotoDipilih.sudut }
-          : {}),
-        ...(gambarAcuan ? { gambarAcuan } : {}),
-        sertakanGambarLurus: true,
-      });
-
-      // PRD Layar 5: Jangan pernah menampilkan nilai dari hasil yang gagal dibaca
-      if (!hasilBaca.berhasil) {
-        setGalatBaca(
-          hasilBaca.peringatan[0]?.pesan ||
-            'Kertas LJK tidak terdeteksi. Pastikan seluruh kertas dan keempat pojok terlihat jelas, lalu foto ulang.',
-        );
-        setFotoDipilih(null);
-        return;
-      }
-
-      const fotoLurusBlob = hasilBaca.gambarLurus
-        ? await ubahRgbaKeJpegBlob(hasilBaca.gambarLurus, 0.82)
-        : undefined;
-
-      onHasilSiap({ hasilBaca, fotoLurusBlob });
-    } catch (err) {
-      setGalatBaca(
-        err instanceof Error
-          ? err.message
-          : 'Gagal membaca LJK. Mohon foto ulang.',
-      );
+    const sukses = await jalankanBacaRgba(gambarUntukBaca, {
+      modeEfektif,
+      sudutManual: fotoDipilih.sudut,
+      dariSimulasi: fotoDipilih.dariSimulasi,
+    });
+    if (!sukses && modeEfektif !== 'manual') {
       setFotoDipilih(null);
-    } finally {
-      setSedangMembaca(false);
     }
   };
 
@@ -592,9 +666,11 @@ export function ScanPage({
             className="loading-spinner"
           />
           <div className="space-y-1">
-            <p className="text-lg font-bold">Sedang membaca...</p>
+            <p className="text-lg font-bold">Sedang merapikan &amp; membaca...</p>
             <p className="text-sm text-blue-900">
-              Meluruskan kertas dan memeriksa setiap bulatan jawaban.
+              {templateUntukKamera.gambarContoh
+                ? 'AI sedang mencocokkan bentuk LJK ke contoh template dan membaca setiap jawaban.'
+                : 'Meluruskan kertas dan memeriksa setiap bulatan jawaban.'}
             </p>
           </div>
         </section>
@@ -648,8 +724,13 @@ export function ScanPage({
             >
               {(
                 [
-                  { id: 'langsung', label: 'Sudah Lurus (Utuh)' },
-                  { id: 'otomatis', label: 'Cari Otomatis' },
+                  {
+                    id: 'otomatis',
+                    label: templateUntukKamera.gambarContoh
+                      ? 'AI Otomatis'
+                      : 'Cari Otomatis',
+                  },
+                  { id: 'langsung', label: 'Sudah Lurus' },
                   { id: 'manual', label: 'Atur 4 Sudut' },
                 ] as const
               ).map((opsi) => (
@@ -671,11 +752,13 @@ export function ScanPage({
               ))}
             </div>
             <p className="text-xs text-slate-600">
-              {modePosisi === 'langsung'
-                ? 'Foto dibaca utuh tanpa pemotongan sudut otomatis — cocok bila foto sudah lurus/pas bingkai.'
+              {modePosisi === 'otomatis'
+                ? templateUntukKamera.gambarContoh
+                  ? 'AI mempelajari contoh template lalu otomatis mencari batas kertas & meluruskan foto yang miring atau agak jauh.'
+                  : 'Aplikasi mencari 4 pojok kertas secara otomatis (cocok jika kertas difoto di atas meja gelap).'
                 : modePosisi === 'manual'
                   ? 'Geser 4 titik biru tepat ke pojok kertas atau penanda sudut sebelum dibaca.'
-                  : 'Aplikasi mencari 4 pojok kertas secara otomatis (cocok jika kertas difoto di atas meja gelap).'}
+                  : 'Foto dibaca utuh tanpa pemotongan sudut otomatis — cocok bila foto sudah lurus/pas bingkai.'}
             </p>
           </div>
 
@@ -796,12 +879,58 @@ export function ScanPage({
       {sesiAktif && !fotoDipilih && !sedangMembaca ? (
         <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
           <div className="rounded-xl border border-blue-200 bg-blue-50 p-4 text-sm text-blue-950 space-y-1.5">
-            <p className="font-bold">Panduan memotret LJK:</p>
+            <p className="flex items-center gap-1.5 font-bold">
+              {templateUntukKamera.gambarContoh ? (
+                <Sparkles className="h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
+              ) : null}
+              <span>
+                {templateUntukKamera.gambarContoh
+                  ? 'Mode AI Template Aktif (Offline di Perangkat):'
+                  : 'Panduan memotret LJK:'}
+              </span>
+            </p>
             <ul className="list-disc pl-5 space-y-1">
-              <li>Kertas rata, tidak terlipat.</li>
-              <li>Cahaya merata, tanpa bayangan tangan atau HP.</li>
-              <li>Seluruh kertas dan keempat pojok masuk bingkai foto.</li>
+              {templateUntukKamera.gambarContoh ? (
+                <>
+                  <li>
+                    <strong>Tidak perlu pas bingkai hijau</strong> — foto agak jauh atau sedikit miring tetap dirapikan otomatis oleh AI mengikuti contoh template.
+                  </li>
+                  <li>Pastikan seluruh lembar LJK masuk layar dan tulisan/bulatan tidak buram.</li>
+                  <li>Cahaya merata tanpa bayangan pekat di atas bulatan.</li>
+                </>
+              ) : (
+                <>
+                  <li>Kertas rata, tidak terlipat.</li>
+                  <li>Cahaya merata, tanpa bayangan tangan atau HP.</li>
+                  <li>Seluruh kertas dan keempat pojok masuk bingkai foto.</li>
+                </>
+              )}
             </ul>
+          </div>
+
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+            <div className="min-w-0">
+              <p className="text-sm font-bold text-slate-900">
+                Scan Cepat (Langsung Baca)
+              </p>
+              <p className="text-xs text-slate-600">
+                {scanCepat
+                  ? 'Setelah jepret langsung dirapikan AI & tampilkan nilai (lebih cepat).'
+                  : 'Tampilkan layar pratinjau foto dulu sebelum dibaca.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              aria-pressed={scanCepat}
+              onClick={() => ubahScanCepat(!scanCepat)}
+              className={`min-h-12 shrink-0 rounded-xl px-3.5 py-2 text-xs font-bold transition-colors ${
+                scanCepat
+                  ? 'bg-emerald-700 text-white'
+                  : 'border border-slate-300 bg-white text-slate-800'
+              }`}
+            >
+              {scanCepat ? 'Aktif' : 'Pratinjau'}
+            </button>
           </div>
 
           <div className="space-y-2.5">
@@ -811,7 +940,11 @@ export function ScanPage({
               className="flex min-h-16 w-full items-center justify-center gap-3 rounded-2xl bg-blue-900 px-5 py-4 text-lg font-bold text-white shadow-sm transition-colors hover:bg-blue-800 active:bg-blue-950"
             >
               <Camera className="h-6 w-6 shrink-0" aria-hidden="true" />
-              <span>Buka Kamera Scan (Senter + Panduan)</span>
+              <span>
+                {templateUntukKamera.gambarContoh
+                  ? 'Buka Kamera Scan AI'
+                  : 'Buka Kamera Scan (Senter + Panduan)'}
+              </span>
             </button>
 
             <button

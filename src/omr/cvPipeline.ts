@@ -1,5 +1,5 @@
 import type { CV, Mat } from '@techstark/opencv-js';
-import type { StatusJawaban, Titik } from '../types/ljk.ts';
+import type { StatusJawaban, TemplateLJK, Titik } from '../types/ljk.ts';
 import {
   hitungPenilaianDariBacaan,
   putuskanIdentitas,
@@ -8,6 +8,7 @@ import {
 } from './decision.ts';
 import {
   evaluasiGeometriSegiEmpat,
+  hitungPosisiBulatanBlok,
   hitungPosisiSemuaIdentitas,
   hitungPosisiSemuaSoal,
   hitungUkuranStandarDariSudut,
@@ -963,6 +964,129 @@ function cekPergeseranGrid(
 }
 
 /**
+ * Penyelarasan mikro per blok jawaban (±10 px, dibatasi < 70% radius bulatan)
+ * berdasarkan kontras tepi lingkaran cetakan. Mengatasi kertas yang agak melengkung
+ * atau terlipat halus sehingga blok soal bagian belakang tetap tepat di pusat bulatan.
+ */
+function hitungPosisiSoalDenganSelarasBlok(
+  template: TemplateLJK,
+  grayDataTepi: Uint8Array,
+  lebarStd: number,
+  tinggiStd: number,
+) {
+  const semua: ReturnType<typeof hitungPosisiSemuaSoal> = [];
+
+  for (const blok of template.blokJawaban) {
+    const soalBlok = hitungPosisiBulatanBlok(blok);
+    const semuaBulatanBlok: Array<{ pusat: Titik; radius: number }> = [];
+    for (const s of soalBlok) {
+      for (const p of s.pilihan) {
+        semuaBulatanBlok.push({ pusat: p.pusat, radius: p.radius });
+      }
+    }
+
+    let geserX = 0;
+    let geserY = 0;
+
+    if (semuaBulatanBlok.length >= 4) {
+      const langkah = Math.max(1, Math.floor(semuaBulatanBlok.length / 24));
+      const sampel: Array<{ pusat: Titik; radius: number }> = [];
+      for (let i = 0; i < semuaBulatanBlok.length && sampel.length < 24; i += langkah) {
+        sampel.push(semuaBulatanBlok[i]);
+      }
+
+      const batasMaks = Math.max(3, Math.min(10, Math.round(blok.radiusBulatan * 0.65)));
+      const skorPusat = skorTepiLingkaranPadaOffset(
+        grayDataTepi,
+        lebarStd,
+        tinggiStd,
+        sampel,
+        0,
+        0,
+      );
+
+      let bestSkor = skorPusat;
+      let bestX = 0;
+      let bestY = 0;
+
+      // Pencarian kasar langkah 3 px
+      const langkahKasar = Math.max(2, Math.round(batasMaks / 3));
+      for (let dy = -batasMaks; dy <= batasMaks; dy += langkahKasar) {
+        for (let dx = -batasMaks; dx <= batasMaks; dx += langkahKasar) {
+          if (dx === 0 && dy === 0) continue;
+          const s = skorTepiLingkaranPadaOffset(
+            grayDataTepi,
+            lebarStd,
+            tinggiStd,
+            sampel,
+            dx,
+            dy,
+          );
+          if (s > bestSkor) {
+            bestSkor = s;
+            bestX = dx;
+            bestY = dy;
+          }
+        }
+      }
+
+      // Penghalusan ±2 px di sekitar kandidat terbaik
+      const pusatX = bestX;
+      const pusatY = bestY;
+      for (let dy = pusatY - 2; dy <= pusatY + 2; dy++) {
+        if (Math.abs(dy) > batasMaks) continue;
+        for (let dx = pusatX - 2; dx <= pusatX + 2; dx++) {
+          if (Math.abs(dx) > batasMaks) continue;
+          if (dx === pusatX && dy === pusatY) continue;
+          const s = skorTepiLingkaranPadaOffset(
+            grayDataTepi,
+            lebarStd,
+            tinggiStd,
+            sampel,
+            dx,
+            dy,
+          );
+          if (s > bestSkor) {
+            bestSkor = s;
+            bestX = dx;
+            bestY = dy;
+          }
+        }
+      }
+
+      // Terapkan hanya jika lonjakan skor tepi lingkaran benar-benar signifikan (bukan derau)
+      if (
+        (bestX !== 0 || bestY !== 0) &&
+        bestSkor > 16 &&
+        bestSkor - skorPusat >= Math.max(4.5, skorPusat * 0.18)
+      ) {
+        geserX = bestX;
+        geserY = bestY;
+      }
+    }
+
+    if (geserX === 0 && geserY === 0) {
+      semua.push(...soalBlok);
+    } else {
+      for (const s of soalBlok) {
+        semua.push({
+          ...s,
+          pilihan: s.pilihan.map((p) => ({
+            ...p,
+            pusat: {
+              x: p.pusat.x + geserX,
+              y: p.pusat.y + geserY,
+            },
+          })),
+        });
+      }
+    }
+  }
+
+  return semua.sort((a, b) => a.nomor - b.nomor);
+}
+
+/**
  * Normalisasi pencahayaan & auto-kontras dokumen sambil mempertahankan rasio warna RGB
  * (sehingga tinta cetak biru/cyan tetap bisa di-dropout, sementara bayangan hilang &
  * arsiran pensil/pulpen menjadi jauh lebih tajam).
@@ -1550,44 +1674,55 @@ export function bacaLjkDenganOpenCv(
     const claheKerja = pool.catat(new cv.Mat());
     claheAwal.apply(grayKerja, claheKerja);
 
-    // 3. Temukan 4 sudut kertas / penanda sudut (atau pakai utuh jika tanpa koreksi sudut)
+    // 3. Temukan 4 sudut kertas / penanda sudut (atau pakai hasil AI XFeat langsung dari template)
     let metodeDeteksi: MetodeDeteksiKertas = 'gagal';
     let sudutKerja: EmpatSudut | null = null;
-    const fotoPenuhKertas = apakahFotoSudahPenuhKertas(
-      grayKerja.data as Uint8Array,
-      rgbaKerja.cols,
-      rgbaKerja.rows,
-      kualitasCahaya.kontrasStdDev,
+    const pakaiAiTemplate = Boolean(
+      !sudutManual &&
+        opsi.hasilSelarasAi &&
+        opsi.hasilSelarasAi.homografi.length === 9,
     );
 
-    if (opsi.tanpaKoreksiSudut) {
-      sudutKerja = buatSudutPenuh(rgbaKerja.cols, rgbaKerja.rows);
-      metodeDeteksi = 'langsung';
-    } else if (sudutManual) {
-      sudutKerja = skalaSudut(sudutManual, skalaKeKerja);
-      metodeDeteksi = 'manual';
-    } else if (template.jenisPenanda === 'penanda-sudut') {
-      sudutKerja = deteksiPenandaSudut(cv, claheKerja, pool);
-      if (sudutKerja) {
-        metodeDeteksi = 'penanda-sudut';
-      } else if (fotoPenuhKertas) {
-        sudutKerja = buatSudutPenuh(rgbaKerja.cols, rgbaKerja.rows);
-        metodeDeteksi = 'langsung';
-      } else {
-        sudutKerja = deteksiTepiKertas(cv, grayKerja, claheKerja, pool);
-        if (sudutKerja) metodeDeteksi = 'tepi-kertas';
-      }
+    if (pakaiAiTemplate && opsi.hasilSelarasAi) {
+      sudutKerja = skalaSudut(opsi.hasilSelarasAi.sudutDiFoto, skalaKeKerja);
+      metodeDeteksi = 'ai-template';
     } else {
-      if (fotoPenuhKertas) {
+      const fotoPenuhKertas = apakahFotoSudahPenuhKertas(
+        grayKerja.data as Uint8Array,
+        rgbaKerja.cols,
+        rgbaKerja.rows,
+        kualitasCahaya.kontrasStdDev,
+      );
+
+      if (opsi.tanpaKoreksiSudut) {
         sudutKerja = buatSudutPenuh(rgbaKerja.cols, rgbaKerja.rows);
         metodeDeteksi = 'langsung';
-      } else {
-        sudutKerja = deteksiTepiKertas(cv, grayKerja, claheKerja, pool);
+      } else if (sudutManual) {
+        sudutKerja = skalaSudut(sudutManual, skalaKeKerja);
+        metodeDeteksi = 'manual';
+      } else if (template.jenisPenanda === 'penanda-sudut') {
+        sudutKerja = deteksiPenandaSudut(cv, claheKerja, pool);
         if (sudutKerja) {
-          metodeDeteksi = 'tepi-kertas';
+          metodeDeteksi = 'penanda-sudut';
+        } else if (fotoPenuhKertas) {
+          sudutKerja = buatSudutPenuh(rgbaKerja.cols, rgbaKerja.rows);
+          metodeDeteksi = 'langsung';
         } else {
-          sudutKerja = deteksiPenandaSudut(cv, claheKerja, pool);
-          if (sudutKerja) metodeDeteksi = 'penanda-sudut';
+          sudutKerja = deteksiTepiKertas(cv, grayKerja, claheKerja, pool);
+          if (sudutKerja) metodeDeteksi = 'tepi-kertas';
+        }
+      } else {
+        if (fotoPenuhKertas) {
+          sudutKerja = buatSudutPenuh(rgbaKerja.cols, rgbaKerja.rows);
+          metodeDeteksi = 'langsung';
+        } else {
+          sudutKerja = deteksiTepiKertas(cv, grayKerja, claheKerja, pool);
+          if (sudutKerja) {
+            metodeDeteksi = 'tepi-kertas';
+          } else {
+            sudutKerja = deteksiPenandaSudut(cv, claheKerja, pool);
+            if (sudutKerja) metodeDeteksi = 'penanda-sudut';
+          }
         }
       }
     }
@@ -1625,40 +1760,61 @@ export function bacaLjkDenganOpenCv(
       rgbaKerja.cols,
       rgbaKerja.rows,
     );
+    const kemiringanEfektif =
+      pakaiAiTemplate && opsi.hasilSelarasAi
+        ? opsi.hasilSelarasAi.kemiringanDerajat
+        : evalGeo.kemiringanDerajat;
 
-    if (evalGeo.kemiringanDerajat > 18 || evalGeo.rasioDistorsiSisi > 1.38) {
-      peringatan.push({
-        kode: 'kemiringan-berlebihan',
-        pesan:
-          'Posisi kertas tampak tidak sejajar, mohon foto ulang.',
-        perluFotoUlang: true,
-      });
+    // Jika AI sudah meluruskan langsung dari foto bebas ke template, jangan tolak foto yang agak miring
+    if (!pakaiAiTemplate) {
+      if (evalGeo.kemiringanDerajat > 18 || evalGeo.rasioDistorsiSisi > 1.38) {
+        peringatan.push({
+          kode: 'kemiringan-berlebihan',
+          pesan:
+            'Posisi kertas tampak tidak sejajar, mohon foto ulang.',
+          perluFotoUlang: true,
+        });
+      }
+
+      // Periksa apakah orientasi foto (mendatar/tegak) bertolak belakang dengan template
+      const ukuranFotoKertas = hitungUkuranStandarDariSudut(sudutKerja);
+      const rasioTemplate =
+        template.ukuranStandar.lebar / Math.max(1, template.ukuranStandar.tinggi);
+      const rasioFoto =
+        ukuranFotoKertas.lebar / Math.max(1, ukuranFotoKertas.tinggi);
+      if (
+        (rasioTemplate > 1.15 && rasioFoto < 0.87) ||
+        (rasioTemplate < 0.87 && rasioFoto > 1.15)
+      ) {
+        peringatan.push({
+          kode: 'kemiringan-berlebihan',
+          pesan:
+            'Arah foto kertas berbeda dengan template (mendatar/tegak). Putar posisi HP atau kertas agar searah dengan template, lalu foto ulang.',
+          perluFotoUlang: true,
+        });
+      }
     }
 
-    // Periksa apakah orientasi foto (mendatar/tegak) bertolak belakang dengan template
-    const ukuranFotoKertas = hitungUkuranStandarDariSudut(sudutKerja);
-    const rasioTemplate =
-      template.ukuranStandar.lebar / Math.max(1, template.ukuranStandar.tinggi);
-    const rasioFoto =
-      ukuranFotoKertas.lebar / Math.max(1, ukuranFotoKertas.tinggi);
-    if (
-      (rasioTemplate > 1.15 && rasioFoto < 0.87) ||
-      (rasioTemplate < 0.87 && rasioFoto > 1.15)
-    ) {
-      peringatan.push({
-        kode: 'kemiringan-berlebihan',
-        pesan:
-          'Arah foto kertas berbeda dengan template (mendatar/tegak). Putar posisi HP atau kertas agar searah dengan template, lalu foto ulang.',
-        perluFotoUlang: true,
-      });
-    }
-
-    // 4. Luruskan perspektif ke ukuran standar template (atau resize langsung jika sudah lurus)
+    // 4. Luruskan perspektif ke ukuran standar template
     const lebarStd = template.ukuranStandar.lebar;
     const tinggiStd = template.ukuranStandar.tinggi;
 
     let lurusRgba: Mat;
-    if (metodeDeteksi === 'langsung') {
+    if (pakaiAiTemplate && opsi.hasilSelarasAi) {
+      // Warp satu tahap langsung dari foto resolusi penuh menggunakan homografi AI XFeat
+      const hMat = pool.catat(
+        cv.matFromArray(3, 3, cv.CV_64FC1, Array.from(opsi.hasilSelarasAi.homografi)),
+      );
+      lurusRgba = pool.catat(new cv.Mat());
+      cv.warpPerspective(
+        rgbaAsli,
+        lurusRgba,
+        hMat,
+        new cv.Size(lebarStd, tinggiStd),
+        cv.INTER_LINEAR,
+        cv.BORDER_REPLICATE,
+      );
+    } else if (metodeDeteksi === 'langsung') {
       lurusRgba = pool.catat(new cv.Mat());
       cv.resize(
         rgbaKerja,
@@ -1679,9 +1835,9 @@ export function bacaLjkDenganOpenCv(
       );
     }
 
-    // 4b. Jika gambar contoh template tersedia (dan bukan sudut manual), lakukan penyelarasan
-    //     jangkar visual otomatis (virtual fiducials) agar LJK tanpa 4 kotak hitam tetap presisi ~1 px
-    if (opsi.gambarAcuan && !sudutManual) {
+    // 4b. Jika belum diselaraskan oleh AI XFeat namun gambar contoh template tersedia,
+    //     lakukan penyelarasan jangkar visual OpenCV (ORB) sebagai cadangan
+    if (!pakaiAiTemplate && opsi.gambarAcuan && !sudutManual) {
       const hasilSelaras = selaraskanDenganGambarAcuan(
         cv,
         lurusRgba,
@@ -1721,9 +1877,18 @@ export function bacaLjkDenganOpenCv(
       });
     }
 
-    // 5. Hitung posisi, siapkan kanal tinta adaptif (hilangkan warna cetakan biru/merah/hijau),
-    //    lalu ukur kegelapan tiap bulatan jawaban (zona isi + zona lingkar untuk jawaban dilingkari)
-    const posisiSoal = hitungPosisiSemuaSoal(template);
+    // 5. Hitung posisi bulatan. Jika penyelarasan berbasis template (AI/jangkar) aktif,
+    //    terapkan penyelarasan mikro per blok (anti-lengkung kertas); untuk deteksi klasik
+    //    pertahankan kisi asli agar pergeseran sistematis besar tetap memicu peringatan PRD.
+    const posisiSoal =
+      metodeDeteksi === 'ai-template' || metodeDeteksi === 'jangkar-template'
+        ? hitungPosisiSoalDenganSelarasBlok(
+            template,
+            grayDataTepi,
+            lebarStd,
+            tinggiStd,
+          )
+        : hitungPosisiSemuaSoal(template);
     const semuaTitikBulatan: Array<{ pusat: Titik; radius: number }> = [];
     for (const soal of posisiSoal) {
       for (const pil of soal.pilihan) {
@@ -1847,7 +2012,11 @@ export function bacaLjkDenganOpenCv(
       tinggiStd,
       semuaTitikBulatan,
     );
-    if (cekGeser.bergeser && metodeDeteksi !== 'jangkar-template') {
+    if (
+      cekGeser.bergeser &&
+      metodeDeteksi !== 'jangkar-template' &&
+      metodeDeteksi !== 'ai-template'
+    ) {
       peringatan.push({
         kode: 'posisi-bergeser',
         pesan: 'Posisi kertas tampak tidak sejajar, mohon foto ulang.',
@@ -1890,7 +2059,7 @@ export function bacaLjkDenganOpenCv(
         kecerahanRataRata: kualitasCahaya.kecerahanRataRata,
         kontrasStdDev: kualitasCahaya.kontrasStdDev,
         rasioRagu: Number(rasioRagu.toFixed(3)),
-        kemiringanDerajat: evalGeo.kemiringanDerajat,
+        kemiringanDerajat: kemiringanEfektif,
         skorPergeseran: cekGeser.skorPergeseran,
       },
       hasilPerNomor,

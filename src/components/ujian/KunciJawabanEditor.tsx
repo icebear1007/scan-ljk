@@ -204,7 +204,7 @@ export function KunciJawabanEditor({
     const rgbaDipakai = hasil.pakaiAutoKontras
       ? hasil.rgbaKontras
       : hasil.rgbaAsli;
-    await prosesFotoKunci(rgbaDipakai, true, true);
+    await prosesFotoKunci(rgbaDipakai, !hasil.framePenuh, true);
   };
 
   const handlePilihFileScanKunci = async (e: ChangeEvent<HTMLInputElement>) => {

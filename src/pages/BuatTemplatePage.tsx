@@ -766,8 +766,9 @@ export function BuatTemplatePage({
         kiriBawah: { x: 0, y: Math.max(1, rgbaDipakai.tinggi - 1) },
       };
       setFotoUjiMentah({ rgba: rgbaDipakai, previewUrl, sudut: sudutPenuh });
-      setModePosisiUji('langsung');
-      await jalankanUjiTemplate(rgbaDipakai, { mode: 'langsung' });
+      const modeTarget = hasil.framePenuh ? 'otomatis' : 'langsung';
+      setModePosisiUji(modeTarget);
+      await jalankanUjiTemplate(rgbaDipakai, { mode: modeTarget });
     }
   };
 
